@@ -17,6 +17,16 @@ const (
 	fuzzExecTimeout   = 5 * time.Second
 	packetLengthBytes = 2
 	seedPacketCount   = 12
+
+	// Per pion/opus call. Measured on the work host, an AMD EPYC 7532 with 16
+	// cores available, without -race: 1.2 ms and 104 KiB on average, single
+	// calls up to 3.6 ms, for the costliest seed, twelve 218-byte hybrid
+	// fullband stereo frames, decoded to 48 kHz stereo. Twelve 1,275-byte
+	// frames cost the same time within noise and allocate less. The heap
+	// metric counts small objects a span at a time, so one reading can be
+	// off by a few hundred KiB.
+	packetDecodeBudget = 250 * time.Millisecond
+	packetAllocBudget  = 4 << 20
 )
 
 var (
@@ -83,17 +93,28 @@ type normalised struct {
 // The fuzzer has no per-input timeout, so a decoder that never returns would
 // otherwise stall every worker without saving the input that caused it.
 func normaliseWithin(t *testing.T, data []byte) ([]byte, error) {
+	t.Helper()
+
+	return normaliseBefore(t, data, fuzzLimits, fuzzExecTimeout)
+}
+
+// normaliseBefore runs NormaliseUpload and fails the test, naming the
+// deadline, if it has not returned by then, rather than leaving a hang to the
+// package timeout.
+func normaliseBefore(t *testing.T, data []byte, limits Limits, deadline time.Duration) ([]byte, error) {
+	t.Helper()
+
 	done := make(chan normalised, 1)
 	go func() {
-		wav, err := NormaliseUpload(t.Context(), bytes.NewReader(data), fuzzLimits)
+		wav, err := NormaliseUpload(t.Context(), bytes.NewReader(data), limits)
 		done <- normalised{wav: wav, err: err}
 	}()
 
 	select {
 	case result := <-done:
 		return result.wav, result.err
-	case <-time.After(fuzzExecTimeout):
-		t.Fatalf("NormaliseUpload did not return within %s", fuzzExecTimeout)
+	case <-time.After(deadline):
+		t.Fatalf("NormaliseUpload of %d bytes did not return within %s", len(data), deadline)
 		return nil, nil
 	}
 }
@@ -119,6 +140,9 @@ func FuzzOpusPacket(f *testing.F) {
 		f.Add(joinPackets(packets))
 		f.Add(packets[0])
 	}
+	for _, packet := range costlyPackets() {
+		f.Add(joinPackets([][]byte{packet}))
+	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		packets := splitPackets(data)
@@ -130,18 +154,47 @@ func FuzzOpusPacket(f *testing.F) {
 	})
 }
 
+// decodePackets also bounds each call's time and allocation, because Go
+// cannot interrupt a decode in progress and no context check runs inside a
+// pion/opus call. The bounds catch a call that returns too slowly or
+// allocates too much; a call that never returns shows only as the test or
+// fuzz timeout.
 func decodePackets(t *testing.T, rate, channels int, packets [][]byte) {
 	decoder, err := opus.NewDecoderWithOutput(rate, channels)
 	require.NoError(t, err)
 
 	out := make([]float32, opusMaxPacketFrames*channels)
 	for _, packet := range packets {
+		allocsBefore := readMetric(heapAllocsMetric)
+		start := time.Now()
 		frames, err := decoder.DecodeToFloat32(packet, out)
+		elapsed := time.Since(start)
+		allocated := readMetric(heapAllocsMetric) - allocsBefore
+
+		require.Less(t, elapsed, packetDecodeBudget, "decoding a %d-byte packet at %d Hz, %d channels", len(packet), rate, channels)
+		require.Less(t, allocated, uint64(packetAllocBudget), "decoding a %d-byte packet at %d Hz, %d channels", len(packet), rate, channels)
 		if err != nil {
 			continue
 		}
 		require.LessOrEqual(t, frames*channels, len(out))
 	}
+}
+
+// costlyPackets are the packets that cost pion/opus most: per second of
+// audio, per call, and per byte of input.
+func costlyPackets() [][]byte {
+	const (
+		celtFullband2500us = 28
+		celtMaxFrames      = 48
+		celtMaxFrameBytes  = 1275
+		costlyFrameBytes   = 218
+	)
+
+	costliest := append([]byte{costliestTOC, costliestFrames}, noise(costliestFrames*costlyFrameBytes)...)
+	largest := append([]byte{celtFullband2500us<<tocConfigShift | tocStereo | tocCode3, celtMaxFrames}, noise(celtMaxFrames*celtMaxFrameBytes)...)
+	emptyFrames := []byte{costliestTOC, costliestFrames}
+
+	return [][]byte{costliest, largest, emptyFrames}
 }
 
 func fixturePackets(t testing.TB, name string) [][]byte {
