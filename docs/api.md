@@ -74,7 +74,7 @@ only: no segments, words or timestamps.
 | Upload format | Accepted |
 |---|---|
 | WAV | 16-bit or 24-bit PCM, or 32-bit float; mono or stereo; 8 to 48 kHz |
-| Ogg Opus | Mono or stereo, one stream. Chained or multiplexed Ogg is refused. Android OggWriter streams with one packet per page may use packet-start timestamps starting at zero; subsequent starts must match the decoded sample count. |
+| Ogg Opus | Mono or stereo, one stream. Chained or multiplexed Ogg is refused. Page timestamps are not trusted: they only trim padding from the final page, and only when consistent with the decoded audio. A stream without a usable final timestamp keeps its last packet whole. |
 | MP3 | MPEG-1 or MPEG-2 Layer III, 16 to 48 kHz, mono or stereo. MPEG-2.5, at 8 to 12 kHz, is refused. |
 | M4A/AAC, FLAC, WebM, Ogg Vorbis and all others | Refused with a 400 |
 
