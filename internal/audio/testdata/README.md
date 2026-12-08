@@ -18,10 +18,20 @@ was run from this directory with `SRC` pointing at the source WAV.
 | `speech-stereo.opus` | Ogg Opus, stereo, 48 kbit/s | `ffmpeg -nostdin -y -loglevel error -i speech.wav -map_metadata -1 -fflags +bitexact -flags:a +bitexact -ac 2 -c:a libopus -b:a 48k speech-stereo.opus` |
 | `speech.mp3` | MPEG-2 Layer III, 24 kHz mono, 64 kbit/s | `lame --quiet -b 64 speech.wav speech.mp3` |
 | `speech.m4a` | AAC-LC in MP4, 48 kbit/s; must be rejected | `ffmpeg -nostdin -y -loglevel error -i speech.wav -map_metadata -1 -fflags +bitexact -flags:a +bitexact -c:a aac -b:a 48k speech.m4a` |
+| `android-packet-start.ogg` | Ogg Opus, mono, from an Android phone | Not recorded; see below |
 
-ffmpeg decodes both Opus files to exactly 96,000 samples at 48 kHz, which is
-why the tests expect exactly 32,000 frames at 16 kHz after pre-skip and end
-trimming.
+ffmpeg decodes `speech.opus` and `speech-stereo.opus` to exactly 96,000
+samples at 48 kHz, which is why the tests expect exactly 32,000 frames at
+16 kHz after pre-skip and end trimming.
+
+`android-packet-start.ogg` was not made from `speech.wav`. It was captured on
+a OnePlus CPH2655 running Android 16: synthetic speech fed to MediaCodec and
+MediaMuxer, with no microphone or household audio. It has 137 pages, one
+packet per page. The audio pages carry granule positions 0, 960, … 128,640,
+the start of each packet rather than its end, and no page has the
+end-of-stream flag. Its OpusHead gives pre-skip 104, input rate 16,000 Hz and
+one channel. The capture script, the source speech and the encoder settings
+were not recorded, so the clip cannot be regenerated.
 
 The 1300-second 8 kHz WAV for the duration limit is generated in the tests
 rather than committed.

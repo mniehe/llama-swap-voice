@@ -96,15 +96,17 @@ func (n *normaliser) appendPCM() error {
 }
 
 func (n *normaliser) finish() ([]byte, error) {
-	if n.frames == 0 {
-		return nil, fmt.Errorf("%w: upload holds no audio", ErrCorrupt)
-	}
-
 	if n.resampler != nil {
 		n.pcm = n.resampler.flush(n.pcm[:0])
 		if err := n.appendPCM(); err != nil {
 			return nil, err
 		}
+	}
+
+	// Checked on the output, not the source frames: too few frames to make
+	// one sample at the target rate resample to nothing.
+	if len(n.wav) == wavHeaderBytes {
+		return nil, fmt.Errorf("%w: upload holds no audio", ErrCorrupt)
 	}
 
 	size := len(n.wav) - wavHeaderBytes
