@@ -31,27 +31,26 @@ const (
 )
 
 type opusHead struct {
-	androidTags bool
-	channels    int
-	preSkip     int
-	gain        float32
+	channels int
+	preSkip  int
+	gain     float32
 }
 
 // opusStream trims the stream to what the encoder meant to play: the
-// pre-skip comes off the front, and the end-of-stream page keeps only as many
-// frames as its granule position advances, which cuts the padding off the
-// end whatever the granule origin.
+// pre-skip comes off the front, and an end-of-stream page whose granule
+// position is consistent with its decoded frames keeps only as many frames as
+// that position advances, which cuts the padding off the end whatever the
+// granule origin.
 type opusStream struct {
-	decoder          opus.Decoder
-	head             opusHead
-	pcm              []float32
-	mono             []float32
-	page             []float32
-	granule          uint64
-	headroom         int
-	skipping         int
-	ended            bool
-	packetStartPages int
+	decoder  opus.Decoder
+	head     opusHead
+	pcm      []float32
+	mono     []float32
+	page     []float32
+	granule  uint64
+	headroom int
+	skipping int
+	ended    bool
 }
 
 func decodeOpus(data []byte, out *normaliser) error {
@@ -73,9 +72,6 @@ func decodeOpus(data []byte, out *normaliser) error {
 	for {
 		page, err := reader.nextPage()
 		if errors.Is(err, io.EOF) {
-			if stream.packetStartPages == 1 {
-				return fmt.Errorf("%w: unconfirmed packet-start timestamps", ErrCorrupt)
-			}
 			return nil
 		}
 
@@ -104,8 +100,6 @@ func readOpusHeaders(reader *oggReader) (opusHead, error) {
 		return opusHead{}, fmt.Errorf("%w: Opus stream lacks OpusTags", ErrCorrupt)
 	}
 
-	// AOSP OggWriter identifies its vendor as libopus with no comments.
-	head.androidTags = bytes.Equal(packets[1], []byte("OpusTags\x07\x00\x00\x00libopus\x00\x00\x00\x00"))
 	return head, nil
 }
 
@@ -173,9 +167,12 @@ func newOpusStream(head opusHead) (*opusStream, error) {
 	}, nil
 }
 
-// decodePage decodes and emits one page. Granule positions are not trusted
-// to bound the work: every decoded frame is charged against the limit before
-// any trimming, and positions that fail to advance are rejected.
+// decodePage decodes and emits one page. Granule positions are advisory:
+// writers disagree on whether a page stamps its first or last sample, so no
+// position is ever rejected or trusted to size the work. Every decoded frame
+// is charged against the limit before any trimming, and a position is used
+// only to trim the end-of-stream page when it is consistent with the frames
+// that page decoded.
 func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 	if s.ended {
 		return fmt.Errorf("%w: Ogg page after the end of the stream", ErrCorrupt)
@@ -186,48 +183,29 @@ func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 		return nil
 	}
 
-	if s.packetStartPages > 0 || (s.head.androidTags && s.granule == 0 && page.granule == 0) {
-		return s.decodePacketStartPage(page, out)
-	}
-
-	if page.granule <= s.granule {
-		return fmt.Errorf("%w: Ogg granule position %d does not advance past %d", ErrCorrupt, page.granule, s.granule)
-	}
-
 	if err := s.decodePackets(page.packets, out); err != nil {
 		return err
 	}
 
 	kept := uint64(len(s.page))
 	if page.last {
-		kept = page.granule - s.granule
-	}
-
-	if kept > uint64(len(s.page)) {
-		return fmt.Errorf("%w: final granule position wants %d frames of the %d decoded", ErrCorrupt, kept, len(s.page))
+		kept = endTrim(s.granule, page.granule, kept)
 	}
 	s.granule = page.granule
 
 	return s.emit(out, kept)
 }
 
-// Android's OggWriter flushes one packet per page, timestamps its start
-// rather than its end, and closes at EOF without marking an EOS page. Do
-// not guess timing: each next start must equal the actual decoded sample count.
-func (s *opusStream) decodePacketStartPage(page oggPackets, out *normaliser) error {
-	if page.last || len(page.packets) != 1 || page.granule != s.granule {
-		return fmt.Errorf("%w: inconsistent Ogg packet-start timestamps", ErrCorrupt)
+// endTrim returns how many of the final page's decoded frames to keep: the
+// distance its granule position advances past the previous page's when that
+// distance is a plausible trim, or every frame otherwise. It subtracts only
+// a smaller value from a larger, so no position can wrap.
+func endTrim(previous, granule, decoded uint64) uint64 {
+	if granule <= previous || granule-previous > decoded {
+		return decoded
 	}
-	if err := s.decodePackets(page.packets, out); err != nil {
-		return err
-	}
-	frames := uint64(len(s.page))
-	if frames == 0 {
-		return fmt.Errorf("%w: empty Opus packet", ErrCorrupt)
-	}
-	s.packetStartPages++
-	s.granule += frames
-	return s.emit(out, frames)
+
+	return granule - previous
 }
 
 func (s *opusStream) decodePackets(packets [][]byte, out *normaliser) error {
@@ -240,6 +218,12 @@ func (s *opusStream) decodePackets(packets [][]byte, out *normaliser) error {
 		})
 		if err != nil {
 			return corrupt(err)
+		}
+
+		// A valid packet always holds at least 2.5 ms, and an empty one
+		// would cost a decode while charging nothing against the limit.
+		if frames == 0 {
+			return fmt.Errorf("%w: empty Opus packet", ErrCorrupt)
 		}
 
 		if err := out.charge(frames, s.headroom); err != nil {

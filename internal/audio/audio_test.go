@@ -54,6 +54,14 @@ const (
 	giantPacketBudget = 10 << 20
 	id3AllocBudget    = 1 << 20
 	id3PaddingBytes   = 100
+
+	// speech.opus: 101 packets of 20 ms on pages 2 to 4, the last the EOS
+	// page, whose granule trims it to 312 of its 960 frames.
+	speechOpusPackets     = 101
+	speechFinalPage       = 4
+	speechPreviousGranule = 96000
+	opusDecimation        = opusRate / targetRate
+	untrimmedFrames       = (speechOpusPackets*opusPacketFrames - fixturePreSkip) / opusDecimation
 )
 
 // A two-byte Opus packet holding six 20 ms CELT frames: 120 ms of audio,
@@ -379,23 +387,55 @@ func oggRawPage(serial uint32, flags byte, granule uint64, lacing, body []byte) 
 func editOggPages(t *testing.T, data []byte, edit func(page []byte)) []byte {
 	t.Helper()
 
-	var out []byte
-	for len(data) > 0 {
-		require.GreaterOrEqual(t, len(data), oggHeaderBytes)
-		lacingEnd := oggHeaderBytes + int(data[oggSegmentCountByte])
-		size := lacingEnd
-		for _, segment := range data[oggHeaderBytes:lacingEnd] {
-			size += int(segment)
-		}
+	return editIndexedPages(t, data, func(_ int, page []byte) { edit(page) })
+}
 
-		page := bytes.Clone(data[:size])
-		data = data[size:]
-		edit(page)
+func editIndexedPages(t *testing.T, data []byte, edit func(index int, page []byte)) []byte {
+	t.Helper()
+
+	var out []byte
+	for index, page := range rawOggPages(t, data) {
+		page = bytes.Clone(page)
+		edit(index, page)
 		binary.LittleEndian.PutUint32(page[oggChecksumOffset:], oggChecksum(page))
 		out = append(out, page...)
 	}
 
 	return out
+}
+
+func rawOggPages(t *testing.T, data []byte) [][]byte {
+	t.Helper()
+
+	var pages [][]byte
+	for len(data) > 0 {
+		size, ok := oggPageSize(data)
+		require.True(t, ok, "Ogg page %d does not parse", len(pages))
+		pages = append(pages, data[:size])
+		data = data[size:]
+	}
+
+	return pages
+}
+
+// oggPageSize returns the length of the Ogg page at the start of data, from
+// its segment table, or false when no whole page is there.
+func oggPageSize(data []byte) (int, bool) {
+	if len(data) < oggHeaderBytes || !bytes.HasPrefix(data, []byte(oggMagic)) {
+		return 0, false
+	}
+
+	lacingEnd := oggHeaderBytes + int(data[oggSegmentCountByte])
+	if lacingEnd > len(data) {
+		return 0, false
+	}
+
+	size := lacingEnd
+	for _, segment := range data[oggHeaderBytes:lacingEnd] {
+		size += int(segment)
+	}
+
+	return size, size <= len(data)
 }
 
 func pageGranule(page []byte) uint64 {
@@ -599,14 +639,75 @@ func TestNormaliseUpload_DecoderPanic_CarriesStack(t *testing.T) {
 	assert.Contains(t, string(crash.Stack()), "go-mp3")
 }
 
-func TestNormaliseUpload_OpusGranuleZero_Corrupt(t *testing.T) {
+// With no usable final granule the last packet is kept whole, so the output
+// carries its end padding: untrimmedFrames, not fixtureFrames.
+func TestNormaliseUpload_OpusGranuleZero_DecodesUntrimmed(t *testing.T) {
 	zeroed := editOggPages(t, fixture(t, "speech.opus"), func(page []byte) {
 		setPageGranule(page, 0)
 	})
 
-	_, err := NormaliseUpload(t.Context(), bytes.NewReader(zeroed), limits)
+	assert.Len(t, normalise(t, zeroed).samples, untrimmedFrames)
+}
+
+func TestNormaliseUpload_OpusImplausibleFinalGranule_KeepsEveryFrame(t *testing.T) {
+	tests := map[string]struct{ previous, final uint64 }{
+		"final equals previous":         {previous: speechPreviousGranule, final: speechPreviousGranule},
+		"final before previous":         {previous: speechPreviousGranule, final: 1},
+		"final past the decoded frames": {previous: speechPreviousGranule, final: speechPreviousGranule + opusPacketFrames + 1},
+		"final at the largest granule":  {previous: speechPreviousGranule, final: math.MaxUint64},
+		"previous near the largest":     {previous: math.MaxUint64 - 1, final: speechPreviousGranule},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			edited := withFinalGranules(t, test.previous, test.final)
+
+			assert.Len(t, normalise(t, edited).samples, untrimmedFrames)
+		})
+	}
+}
+
+func TestNormaliseUpload_OpusPlausibleFinalGranule_KeepsGranuleFrames(t *testing.T) {
+	const kept = fixturePreSkip + 2*opusPacketFrames/5 // 384 frames past the 312 the fixture keeps
+	edited := withFinalGranules(t, speechPreviousGranule, speechPreviousGranule+kept)
+
+	got := normalise(t, edited).samples
+
+	assert.Len(t, got, (speechPreviousGranule+kept-fixturePreSkip)/opusDecimation)
+}
+
+func TestNormaliseUpload_OpusPageAfterEndOfStream_Corrupt(t *testing.T) {
+	opus := fixture(t, "speech.opus")
+	serial := binary.LittleEndian.Uint32(opus[oggSerialOffset:])
+	extra := append(bytes.Clone(opus), oggPageBytes(serial, 0, noGranule, tinyOpusPacket)...)
+
+	_, err := NormaliseUpload(t.Context(), bytes.NewReader(extra), limits)
 
 	require.ErrorIs(t, err, ErrCorrupt)
+	assert.Contains(t, err.Error(), "after the end of the stream")
+}
+
+func TestNormaliseUpload_OpusEmptyPackets_Corrupt(t *testing.T) {
+	stream := opusHeaderPages()
+	stream = append(stream, oggRawPage(testSerial, oggLastPage, 0, make([]byte, maxPageSegments), nil)...)
+
+	_, err := NormaliseUpload(t.Context(), bytes.NewReader(stream), limits)
+
+	require.ErrorIs(t, err, ErrCorrupt)
+}
+
+// withFinalGranules sets the granules of speech.opus's last two audio pages.
+func withFinalGranules(t *testing.T, previous, final uint64) []byte {
+	t.Helper()
+
+	return editIndexedPages(t, fixture(t, "speech.opus"), func(index int, page []byte) {
+		switch index {
+		case speechFinalPage - 1:
+			setPageGranule(page, previous)
+		case speechFinalPage:
+			require.NotZero(t, page[oggFlagsByte]&oggLastPage, "page %d is not the EOS page", index)
+			setPageGranule(page, final)
+		}
+	})
 }
 
 func TestNormaliseUpload_OpusGranuleZeroFlood_FailsFast(t *testing.T) {
