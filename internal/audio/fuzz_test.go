@@ -19,8 +19,10 @@ const (
 	seedPacketCount   = 12
 
 	// Per pion/opus call. Measured on the work host, an AMD EPYC 7532 with 16
-	// cores available, without -race: at most 3.1 ms and 123 KiB, for twelve
-	// 1,275-byte hybrid fullband frames decoded to 48 kHz stereo. The heap
+	// cores available, without -race: 1.2 ms and 104 KiB on average, single
+	// calls up to 3.6 ms, for the costliest seed, twelve 218-byte hybrid
+	// fullband stereo frames, decoded to 48 kHz stereo. Twelve 1,275-byte
+	// frames cost the same time within noise and allocate less. The heap
 	// metric counts small objects a span at a time, so one reading can be
 	// off by a few hundred KiB.
 	packetDecodeBudget = 250 * time.Millisecond
@@ -91,17 +93,28 @@ type normalised struct {
 // The fuzzer has no per-input timeout, so a decoder that never returns would
 // otherwise stall every worker without saving the input that caused it.
 func normaliseWithin(t *testing.T, data []byte) ([]byte, error) {
+	t.Helper()
+
+	return normaliseBefore(t, data, fuzzLimits, fuzzExecTimeout)
+}
+
+// normaliseBefore runs NormaliseUpload and fails the test, naming the
+// deadline, if it has not returned by then, rather than leaving a hang to the
+// package timeout.
+func normaliseBefore(t *testing.T, data []byte, limits Limits, deadline time.Duration) ([]byte, error) {
+	t.Helper()
+
 	done := make(chan normalised, 1)
 	go func() {
-		wav, err := NormaliseUpload(t.Context(), bytes.NewReader(data), fuzzLimits)
+		wav, err := NormaliseUpload(t.Context(), bytes.NewReader(data), limits)
 		done <- normalised{wav: wav, err: err}
 	}()
 
 	select {
 	case result := <-done:
 		return result.wav, result.err
-	case <-time.After(fuzzExecTimeout):
-		t.Fatalf("NormaliseUpload did not return within %s", fuzzExecTimeout)
+	case <-time.After(deadline):
+		t.Fatalf("NormaliseUpload of %d bytes did not return within %s", len(data), deadline)
 		return nil, nil
 	}
 }
@@ -142,8 +155,10 @@ func FuzzOpusPacket(f *testing.F) {
 }
 
 // decodePackets also bounds each call's time and allocation, because Go
-// cannot interrupt a decode in progress: these bounds are the only guard on
-// a single pion/opus call.
+// cannot interrupt a decode in progress and no context check runs inside a
+// pion/opus call. The bounds catch a call that returns too slowly or
+// allocates too much; a call that never returns shows only as the test or
+// fuzz timeout.
 func decodePackets(t *testing.T, rate, channels int, packets [][]byte) {
 	decoder, err := opus.NewDecoderWithOutput(rate, channels)
 	require.NoError(t, err)

@@ -14,8 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The limits a transcription upload meets before it reaches this package:
-// maxUploadBytes and maxAudioMinutes in internal/pipeline.
+// The limits a transcription upload meets before it reaches this package.
+// They mirror maxUploadBytes in internal/pipeline/pipeline.go and
+// maxAudioMinutes in internal/pipeline/transcribe.go and must change with
+// them, or these tests stop measuring the worst case the service accepts.
 const (
 	uploadLimitBytes    = 25 << 20
 	uploadLimitDuration = 20 * time.Minute
@@ -55,9 +57,14 @@ const (
 	// under -race.
 	packetlessFloodBudget = 15 * time.Second
 
+	// Fails the test rather than hanging it when the flood never returns.
+	packetlessFloodDeadline = time.Minute
+
 	// Measured: 353,784 bytes allocated beyond reading the upload, the same
-	// for any number of pages. One eight-byte allocation per page would add
-	// 7.4 MiB.
+	// for any number of pages, so the budget is about three times that.
+	// Memory needs less margin than time: the readings do not depend on the
+	// host's speed or load. The regression it catches is one allocation per
+	// page; even eight bytes each would add 7.4 MiB.
 	packetlessFloodAllocBudget = 1 << 20
 )
 
@@ -177,8 +184,11 @@ func measureMemory(call func()) memoryCost {
 	peak := make(chan uint64, 1)
 	go samplePeak(stop, peak)
 
-	call()
-	close(stop)
+	// The deferred close stops the sampler even when call fails the test.
+	func() {
+		defer close(stop)
+		call()
+	}()
 	highest := <-peak
 
 	return memoryCost{
@@ -249,11 +259,11 @@ func TestNormaliseUpload_PacketlessPageFlood_FastAndFlat(t *testing.T) {
 	var elapsed time.Duration
 	decoding := allocatedBy(func() {
 		start := time.Now()
-		_, err = NormaliseUpload(t.Context(), bytes.NewReader(flood), worstLimits)
+		_, err = normaliseBefore(t, flood, worstLimits, packetlessFloodDeadline)
 		elapsed = time.Since(start)
 	})
 	reading := allocatedBy(func() {
-		_, controlErr = NormaliseUpload(t.Context(), bytes.NewReader(control), worstLimits)
+		_, controlErr = normaliseBefore(t, control, worstLimits, packetlessFloodDeadline)
 	})
 	extra := decoding - min(decoding, reading)
 	t.Logf("%d bytes, %d empty pages: %s, %d bytes allocated beyond reading", len(flood), len(flood)/len(page), elapsed, extra)
