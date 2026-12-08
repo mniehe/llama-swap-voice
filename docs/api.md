@@ -74,7 +74,7 @@ only: no segments, words or timestamps.
 | Upload format | Accepted |
 |---|---|
 | WAV | 16-bit or 24-bit PCM, or 32-bit float; mono or stereo; 8 to 48 kHz |
-| Ogg Opus | Mono or stereo, one stream. Chained or multiplexed Ogg is refused. Page timestamps are not trusted: they only trim padding from the final page, and only when consistent with the decoded audio. A stream without a usable final timestamp keeps its last packet whole. |
+| Ogg Opus | Mono or stereo, one stream. Chained or multiplexed Ogg is refused. Page timestamps never cause a file to be rejected. The final page is trimmed only when every earlier timestamp agrees with the audio decoded; otherwise the final page is kept whole. A trim that would leave no audio after the pre-skip is not applied. |
 | MP3 | MPEG-1 or MPEG-2 Layer III, 16 to 48 kHz, mono or stereo. MPEG-2.5, at 8 to 12 kHz, is refused. |
 | M4A/AAC, FLAC, WebM, Ogg Vorbis and all others | Refused with a 400 |
 
