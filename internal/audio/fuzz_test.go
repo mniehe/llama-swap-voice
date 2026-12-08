@@ -17,6 +17,14 @@ const (
 	fuzzExecTimeout   = 5 * time.Second
 	packetLengthBytes = 2
 	seedPacketCount   = 12
+
+	// Per pion/opus call. Measured on the work host, an AMD EPYC 7532 with 16
+	// cores available, without -race: at most 3.1 ms and 123 KiB, for twelve
+	// 1,275-byte hybrid fullband frames decoded to 48 kHz stereo. The heap
+	// metric counts small objects a span at a time, so one reading can be
+	// off by a few hundred KiB.
+	packetDecodeBudget = 250 * time.Millisecond
+	packetAllocBudget  = 4 << 20
 )
 
 var (
@@ -119,6 +127,9 @@ func FuzzOpusPacket(f *testing.F) {
 		f.Add(joinPackets(packets))
 		f.Add(packets[0])
 	}
+	for _, packet := range costlyPackets() {
+		f.Add(joinPackets([][]byte{packet}))
+	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		packets := splitPackets(data)
@@ -130,18 +141,45 @@ func FuzzOpusPacket(f *testing.F) {
 	})
 }
 
+// decodePackets also bounds each call's time and allocation, because Go
+// cannot interrupt a decode in progress: these bounds are the only guard on
+// a single pion/opus call.
 func decodePackets(t *testing.T, rate, channels int, packets [][]byte) {
 	decoder, err := opus.NewDecoderWithOutput(rate, channels)
 	require.NoError(t, err)
 
 	out := make([]float32, opusMaxPacketFrames*channels)
 	for _, packet := range packets {
+		allocsBefore := readMetric(heapAllocsMetric)
+		start := time.Now()
 		frames, err := decoder.DecodeToFloat32(packet, out)
+		elapsed := time.Since(start)
+		allocated := readMetric(heapAllocsMetric) - allocsBefore
+
+		require.Less(t, elapsed, packetDecodeBudget, "decoding a %d-byte packet at %d Hz, %d channels", len(packet), rate, channels)
+		require.Less(t, allocated, uint64(packetAllocBudget), "decoding a %d-byte packet at %d Hz, %d channels", len(packet), rate, channels)
 		if err != nil {
 			continue
 		}
 		require.LessOrEqual(t, frames*channels, len(out))
 	}
+}
+
+// costlyPackets are the packets that cost pion/opus most: per second of
+// audio, per call, and per byte of input.
+func costlyPackets() [][]byte {
+	const (
+		celtFullband2500us = 28
+		celtMaxFrames      = 48
+		celtMaxFrameBytes  = 1275
+		costlyFrameBytes   = 218
+	)
+
+	costliest := append([]byte{costliestTOC, costliestFrames}, noise(costliestFrames*costlyFrameBytes)...)
+	largest := append([]byte{celtFullband2500us<<tocConfigShift | tocStereo | tocCode3, celtMaxFrames}, noise(celtMaxFrames*celtMaxFrameBytes)...)
+	emptyFrames := []byte{costliestTOC, costliestFrames}
+
+	return [][]byte{costliest, largest, emptyFrames}
 }
 
 func fixturePackets(t testing.TB, name string) [][]byte {
