@@ -72,8 +72,6 @@ const (
 // the most a packet may carry, for the least input.
 var tinyOpusPacket = []byte{0xBB, 0x06}
 
-var noGranule uint64 = math.MaxUint64
-
 // A 50-byte MPEG-2 Layer III frame that makes go-mp3 v0.3.4 index out of
 // range in getScaleFactorsMpeg2; found by fuzzing the library directly.
 const panickingMP3 = "\xff\xf3 0000000\xd800000000000000000000000000000000000000000"
@@ -741,6 +739,67 @@ func TestNormaliseUpload_OpusUntrustedTimeline_KeepsFinalPage(t *testing.T) {
 			assert.Len(t, parseOutput(t, wav).samples, untrimmedFrames)
 		})
 	}
+}
+
+// A page on which no packet ends may carry only the "no position" granule; any
+// other value on it breaks the timeline, so the final page is kept whole.
+func TestNormaliseUpload_OpusPacketlessPageGranule_TrustOnlyNoPosition(t *testing.T) {
+	tests := map[string]struct {
+		granule uint64
+		want    int
+	}{
+		"no position":            {granule: noGranule, want: fixtureFrames},
+		"above the signed range": {granule: maxGranule + 1, want: untrimmedFrames},
+		"small ordinary granule": {granule: 1, want: untrimmedFrames},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			pages := rawOggPages(t, fixture(t, "speech.opus"))
+			serial := binary.LittleEndian.Uint32(pages[0][oggSerialOffset:])
+			packetless := oggRawPage(serial, 0, test.granule, nil, nil)
+
+			var stream []byte
+			for index, page := range pages {
+				if index == speechFinalPage {
+					stream = append(stream, packetless...)
+				}
+				stream = append(stream, page...)
+			}
+
+			assert.Len(t, normalise(t, stream).samples, test.want)
+		})
+	}
+}
+
+// Shifts speech.opus's timeline so its final granule lands on maxGranule, the
+// largest position still trusted, and one past it.
+func TestNormaliseUpload_OpusFinalGranuleAtLimit_TrimsOnlyWithin(t *testing.T) {
+	const atLimit = maxGranule - speechPreviousGranule - fixturePreSkip
+	original := fixture(t, "speech.opus")
+	want := normalise(t, original).samples
+	require.Len(t, want, fixtureFrames)
+
+	shiftedBy := func(shift uint64) []byte {
+		return editOggPages(t, original, func(page []byte) {
+			if granule := pageGranule(page); granule != 0 {
+				setPageGranule(page, granule+shift)
+			}
+		})
+	}
+
+	t.Run("final at the limit", func(t *testing.T) {
+		shifted := shiftedBy(atLimit)
+		require.Equal(t, uint64(maxGranule), pageGranule(rawOggPages(t, shifted)[speechFinalPage]))
+
+		assertSameSamples(t, want, normalise(t, shifted).samples)
+	})
+
+	t.Run("final one past the limit", func(t *testing.T) {
+		shifted := shiftedBy(atLimit + 1)
+		require.Equal(t, uint64(maxGranule)+1, pageGranule(rawOggPages(t, shifted)[speechFinalPage]))
+
+		assert.Len(t, normalise(t, shifted).samples, untrimmedFrames)
+	})
 }
 
 // pion/opus rejects an empty packet before decodePackets sees a frame count,

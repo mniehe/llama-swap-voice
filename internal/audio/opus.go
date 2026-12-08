@@ -31,6 +31,7 @@ const (
 
 	// Ogg reserves -1, every bit set, for a page on which no packet ends, and
 	// granule positions are signed, so a larger value is no position at all.
+	noGranule  = math.MaxUint64
 	maxGranule = math.MaxInt64
 
 	// 48 kHz frames that make one 16 kHz output sample.
@@ -192,7 +193,12 @@ func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 	}
 	s.ended = page.last
 
+	// A page on which no packet ends decodes nothing, so the only position it
+	// may carry is noGranule; any other breaks the timeline.
 	if len(page.packets) == 0 {
+		if page.granule != noGranule {
+			s.trusted = false
+		}
 		return nil
 	}
 
@@ -209,10 +215,10 @@ func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 
 // keptFrames returns how many of a page's decoded frames to keep. Every page
 // but the last keeps them all and either confirms or breaks the trust in the
-// timeline; a position above maxGranule always breaks it. The last keeps only as far as its granule position advances, when
-// the timeline is trusted and that distance fits the page; a zero distance
-// drops the page, as RFC 7845 allows. Each subtraction follows a comparison
-// that proves it cannot wrap.
+// timeline; a position above maxGranule always breaks it. The last keeps only
+// as far as its granule position advances, when the timeline is trusted and
+// that distance fits the page; a zero distance drops the page, as RFC 7845
+// allows. Each subtraction follows a comparison that proves it cannot wrap.
 func (s *opusStream) keptFrames(page oggPackets, decoded uint64) uint64 {
 	previous := s.granule
 	if page.granule > maxGranule {
