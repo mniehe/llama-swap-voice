@@ -23,7 +23,7 @@ var (
 	fuzzLimits     = Limits{MaxDuration: fuzzDuration}
 	opusRates      = []int{8000, 12000, 16000, 24000, opusRate}
 	opusChannels   = []int{1, maxChannels}
-	fuzzSeedFiles  = []string{"speech.wav", "speech.opus", "speech-stereo.opus", "speech.mp3", "speech.m4a"}
+	fuzzSeedFiles  = []string{"speech.wav", "speech.opus", "speech-stereo.opus", "android-packet-start.ogg", "speech.mp3", "speech.m4a"}
 	opusSeedFiles  = []string{"speech.opus", "speech-stereo.opus"}
 	typedAudioErrs = []error{ErrUnsupported, ErrCorrupt, ErrTooLong}
 )
@@ -35,17 +35,44 @@ func FuzzNormaliseUpload(f *testing.F) {
 	f.Add([]byte(panickingMP3))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		wav, err := normaliseWithin(t, data)
-		if err != nil {
-			requireTypedError(t, err)
-			return
+		requireNormalised(t, data)
+
+		// A mutated Ogg page almost never keeps a valid checksum, so without
+		// this pass the fuzzer stops at the CRC and never reaches the decoder.
+		if bytes.HasPrefix(data, []byte(oggMagic)) {
+			requireNormalised(t, repairOggChecksums(data))
+		}
+	})
+}
+
+func requireNormalised(t *testing.T, data []byte) {
+	t.Helper()
+
+	wav, err := normaliseWithin(t, data)
+	if err != nil {
+		requireTypedError(t, err)
+		return
+	}
+
+	out := parseOutput(t, wav)
+	require.Equal(t, uint32(targetRate), out.rate)
+	require.Equal(t, uint16(targetChannels), out.channels)
+	require.LessOrEqual(t, len(out.samples), int(fuzzDuration/time.Second)*targetRate+kernelTaps)
+}
+
+// repairOggChecksums returns a copy of data with the checksum of every whole
+// leading Ogg page recomputed, up to the first page that does not parse.
+func repairOggChecksums(data []byte) []byte {
+	repaired := bytes.Clone(data)
+	for rest := repaired; ; {
+		size, ok := oggPageSize(rest)
+		if !ok {
+			return repaired
 		}
 
-		out := parseOutput(t, wav)
-		require.Equal(t, uint32(targetRate), out.rate)
-		require.Equal(t, uint16(targetChannels), out.channels)
-		require.LessOrEqual(t, len(out.samples), int(fuzzDuration/time.Second)*targetRate+kernelTaps)
-	})
+		binary.LittleEndian.PutUint32(rest[oggChecksumOffset:], oggChecksum(rest[:size]))
+		rest = rest[size:]
+	}
 }
 
 type normalised struct {
