@@ -37,10 +37,10 @@ type opusHead struct {
 }
 
 // opusStream trims the stream to what the encoder meant to play: the
-// pre-skip comes off the front, and an end-of-stream page whose granule
-// position is consistent with its decoded frames keeps only as many frames as
-// that position advances, which cuts the padding off the end whatever the
-// granule origin.
+// pre-skip comes off the front, and the end-of-stream page loses its padding
+// only when every granule position so far stamped the end of its page's
+// audio. trusted turns false at the first position that does not, and never
+// turns back.
 type opusStream struct {
 	decoder  opus.Decoder
 	head     opusHead
@@ -51,6 +51,9 @@ type opusStream struct {
 	headroom int
 	skipping int
 	ended    bool
+	started  bool
+	trusted  bool
+	played   bool
 }
 
 func decodeOpus(data []byte, out *normaliser) error {
@@ -164,6 +167,7 @@ func newOpusStream(head opusHead) (*opusStream, error) {
 		pcm:      make([]float32, opusMaxPacketFrames*head.channels),
 		headroom: head.preSkip + opusMaxPacketFrames,
 		skipping: head.preSkip,
+		trusted:  true,
 	}, nil
 }
 
@@ -171,8 +175,8 @@ func newOpusStream(head opusHead) (*opusStream, error) {
 // writers disagree on whether a page stamps its first or last sample, so no
 // position is ever rejected or trusted to size the work. Every decoded frame
 // is charged against the limit before any trimming, and a position is used
-// only to trim the end-of-stream page when it is consistent with the frames
-// that page decoded.
+// only to trim the end-of-stream page of a stream whose positions all agree
+// with the frames decoded.
 func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 	if s.ended {
 		return fmt.Errorf("%w: Ogg page after the end of the stream", ErrCorrupt)
@@ -187,25 +191,43 @@ func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 		return err
 	}
 
-	kept := uint64(len(s.page))
-	if page.last {
-		kept = endTrim(s.granule, page.granule, kept)
-	}
+	kept := s.keptFrames(page, uint64(len(s.page)))
+	s.started = true
 	s.granule = page.granule
 
 	return s.emit(out, kept)
 }
 
-// endTrim returns how many of the final page's decoded frames to keep: the
-// distance its granule position advances past the previous page's when that
-// distance is a plausible trim, or every frame otherwise. It subtracts only
-// a smaller value from a larger, so no position can wrap.
-func endTrim(previous, granule, decoded uint64) uint64 {
-	if granule <= previous || granule-previous > decoded {
+// keptFrames returns how many of a page's decoded frames to keep. Every page
+// but the last keeps them all and either confirms or breaks the trust in the
+// timeline. The last keeps only as far as its granule position advances, when
+// the timeline is trusted and that distance fits the page; a zero distance
+// drops the page, as RFC 7845 allows. Each subtraction follows a comparison
+// that proves it cannot wrap.
+func (s *opusStream) keptFrames(page oggPackets, decoded uint64) uint64 {
+	previous := s.granule
+	if !page.last {
+		s.trusted = s.endStamped(previous, page.granule, decoded)
 		return decoded
 	}
 
-	return granule - previous
+	if !s.trusted || page.granule < previous || page.granule-previous > decoded {
+		return decoded
+	}
+
+	return page.granule - previous
+}
+
+// endStamped reports whether the timeline stays trusted after a page that is
+// not the last. The first page's position counts from an unknown origin, so
+// it need only cover the frames decoded; each later one must advance by
+// exactly the frames its page decoded.
+func (s *opusStream) endStamped(previous, granule, decoded uint64) bool {
+	if !s.started {
+		return granule >= decoded
+	}
+
+	return s.trusted && granule > previous && granule-previous == decoded
 }
 
 func (s *opusStream) decodePackets(packets [][]byte, out *normaliser) error {
@@ -220,8 +242,10 @@ func (s *opusStream) decodePackets(packets [][]byte, out *normaliser) error {
 			return corrupt(err)
 		}
 
-		// A valid packet always holds at least 2.5 ms, and an empty one
-		// would cost a decode while charging nothing against the limit.
+		// Defensive: pion/opus rejects an empty packet itself, so the pinned
+		// decoder never reaches this. A valid packet always holds at least
+		// 2.5 ms, and an empty one would cost a decode while charging
+		// nothing against the limit.
 		if frames == 0 {
 			return fmt.Errorf("%w: empty Opus packet", ErrCorrupt)
 		}
@@ -237,13 +261,21 @@ func (s *opusStream) decodePackets(packets [][]byte, out *normaliser) error {
 	return nil
 }
 
+// emit writes the kept frames of the page past what remains of the pre-skip.
+// When the trim would leave a stream that has played nothing with nothing to
+// play, while the whole page would play, the whole page is kept: a granule
+// that discards every frame of real audio is wrong about that audio.
 func (s *opusStream) emit(out *normaliser, kept uint64) error {
 	audio := s.page[:kept]
+	if !s.played && len(audio) <= s.skipping && len(s.page) > s.skipping {
+		audio = s.page
+	}
 	s.page = s.page[:0]
 
 	skipped := min(s.skipping, len(audio))
 	s.skipping -= skipped
 	audio = audio[skipped:]
+	s.played = s.played || len(audio) > 0
 
 	for index := range audio {
 		audio[index] *= s.head.gain

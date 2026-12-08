@@ -58,10 +58,12 @@ const (
 	// speech.opus: 101 packets of 20 ms on pages 2 to 4, the last the EOS
 	// page, whose granule trims it to 312 of its 960 frames.
 	speechOpusPackets     = 101
+	speechFirstPage       = 2
 	speechFinalPage       = 4
+	speechFirstGranule    = 48000
 	speechPreviousGranule = 96000
 	opusDecimation        = opusRate / targetRate
-	untrimmedFrames       = (speechOpusPackets*opusPacketFrames - fixturePreSkip) / opusDecimation
+	untrimmedFrames       = (speechOpusPackets*opusPacketGranules - fixturePreSkip) / opusDecimation
 )
 
 // A two-byte Opus packet holding six 20 ms CELT frames: 120 ms of audio,
@@ -651,9 +653,8 @@ func TestNormaliseUpload_OpusGranuleZero_DecodesUntrimmed(t *testing.T) {
 
 func TestNormaliseUpload_OpusImplausibleFinalGranule_KeepsEveryFrame(t *testing.T) {
 	tests := map[string]struct{ previous, final uint64 }{
-		"final equals previous":         {previous: speechPreviousGranule, final: speechPreviousGranule},
 		"final before previous":         {previous: speechPreviousGranule, final: 1},
-		"final past the decoded frames": {previous: speechPreviousGranule, final: speechPreviousGranule + opusPacketFrames + 1},
+		"final past the decoded frames": {previous: speechPreviousGranule, final: speechPreviousGranule + opusPacketGranules + 1},
 		"final at the largest granule":  {previous: speechPreviousGranule, final: math.MaxUint64},
 		"previous near the largest":     {previous: math.MaxUint64 - 1, final: speechPreviousGranule},
 	}
@@ -667,7 +668,7 @@ func TestNormaliseUpload_OpusImplausibleFinalGranule_KeepsEveryFrame(t *testing.
 }
 
 func TestNormaliseUpload_OpusPlausibleFinalGranule_KeepsGranuleFrames(t *testing.T) {
-	const kept = fixturePreSkip + 2*opusPacketFrames/5 // 384 frames past the 312 the fixture keeps
+	const kept = fixturePreSkip + 2*opusPacketGranules/5 // 384 frames past the 312 the fixture keeps
 	edited := withFinalGranules(t, speechPreviousGranule, speechPreviousGranule+kept)
 
 	got := normalise(t, edited).samples
@@ -686,13 +687,64 @@ func TestNormaliseUpload_OpusPageAfterEndOfStream_Corrupt(t *testing.T) {
 	assert.Contains(t, err.Error(), "after the end of the stream")
 }
 
-func TestNormaliseUpload_OpusEmptyPackets_Corrupt(t *testing.T) {
+// RFC 7845 section 4.4 lets the final granule equal the previous one, which
+// trims the whole final page. opusdec agrees in substance: it drops that
+// page's audio.
+func TestNormaliseUpload_OpusFinalGranuleEqualsPrevious_DropsFinalPage(t *testing.T) {
+	speech := fixture(t, "speech.opus")
+	withoutFinal := bytes.Join(rawOggPages(t, speech)[:speechFinalPage], nil)
+	want := normalise(t, withoutFinal).samples
+	require.Len(t, want, (speechPreviousGranule-fixturePreSkip)/opusDecimation)
+
+	got := normalise(t, withFinalGranules(t, speechPreviousGranule, speechPreviousGranule)).samples
+
+	assertSameSamples(t, want, got)
+}
+
+// A final granule is trusted only when every earlier page's granule matches
+// the audio decoded so far; otherwise the final page is kept whole.
+func TestNormaliseUpload_OpusUntrustedTimeline_KeepsFinalPage(t *testing.T) {
+	const first, previous, final = speechFirstPage, speechFinalPage - 1, speechFinalPage
+	tests := map[string]map[int]uint64{
+		"first page below its frames": {
+			first:    speechFirstGranule - 1,
+			previous: speechPreviousGranule - 1,
+			final:    speechPreviousGranule - 1 + fixturePreSkip,
+		},
+		"increment one more than its frames": {previous: speechPreviousGranule + 1},
+		"increment one less than its frames": {previous: speechPreviousGranule - 1},
+		"granule goes backwards": {
+			previous: speechFirstGranule - opusPacketGranules,
+			final:    speechFirstGranule - opusPacketGranules + fixturePreSkip,
+		},
+		"previous near the largest": {previous: math.MaxUint64 - 1, final: math.MaxUint64},
+	}
+	for name, granules := range tests {
+		t.Run(name, func(t *testing.T) {
+			edited := editIndexedPages(t, fixture(t, "speech.opus"), func(index int, page []byte) {
+				if granule, ok := granules[index]; ok {
+					setPageGranule(page, granule)
+				}
+			})
+
+			wav, err := NormaliseUpload(t.Context(), bytes.NewReader(edited), limits)
+
+			require.NoError(t, err)
+			assert.Len(t, parseOutput(t, wav).samples, untrimmedFrames)
+		})
+	}
+}
+
+// pion/opus rejects an empty packet before decodePackets sees a frame count,
+// so this covers the decoder's check, not the zero-frame guard.
+func TestNormaliseUpload_OpusEmptyPacket_RejectedByDecoder(t *testing.T) {
 	stream := opusHeaderPages()
 	stream = append(stream, oggRawPage(testSerial, oggLastPage, 0, make([]byte, maxPageSegments), nil)...)
 
 	_, err := NormaliseUpload(t.Context(), bytes.NewReader(stream), limits)
 
 	require.ErrorIs(t, err, ErrCorrupt)
+	assert.Contains(t, err.Error(), "too short to contain table of contents header")
 }
 
 // withFinalGranules sets the granules of speech.opus's last two audio pages.
