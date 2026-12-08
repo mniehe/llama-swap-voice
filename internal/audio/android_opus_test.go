@@ -75,9 +75,12 @@ func TestNormaliseUpload_AndroidOpus_OtherVendorSameSamples(t *testing.T) {
 	other := []byte("testenc")
 	require.Len(t, other, len(vendor))
 	retagged := editIndexedPages(t, clip, func(index int, page []byte) {
-		if index == 1 {
-			copy(page[bytes.Index(page, vendor):], other)
+		if index != 1 {
+			return
 		}
+		at := bytes.Index(page, vendor)
+		require.GreaterOrEqual(t, at, 0, "OpusTags page lacks the vendor string")
+		copy(page[at:], other)
 	})
 	require.NotEqual(t, clip, retagged)
 
