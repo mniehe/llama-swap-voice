@@ -31,9 +31,10 @@ const (
 )
 
 type opusHead struct {
-	channels int
-	preSkip  int
-	gain     float32
+	androidTags bool
+	channels    int
+	preSkip     int
+	gain        float32
 }
 
 // opusStream trims the stream to what the encoder meant to play: the
@@ -41,15 +42,16 @@ type opusHead struct {
 // frames as its granule position advances, which cuts the padding off the
 // end whatever the granule origin.
 type opusStream struct {
-	decoder  opus.Decoder
-	head     opusHead
-	pcm      []float32
-	mono     []float32
-	page     []float32
-	granule  uint64
-	headroom int
-	skipping int
-	ended    bool
+	decoder          opus.Decoder
+	head             opusHead
+	pcm              []float32
+	mono             []float32
+	page             []float32
+	granule          uint64
+	headroom         int
+	skipping         int
+	ended            bool
+	packetStartPages int
 }
 
 func decodeOpus(data []byte, out *normaliser) error {
@@ -71,6 +73,9 @@ func decodeOpus(data []byte, out *normaliser) error {
 	for {
 		page, err := reader.nextPage()
 		if errors.Is(err, io.EOF) {
+			if stream.packetStartPages == 1 {
+				return fmt.Errorf("%w: unconfirmed packet-start timestamps", ErrCorrupt)
+			}
 			return nil
 		}
 
@@ -99,6 +104,8 @@ func readOpusHeaders(reader *oggReader) (opusHead, error) {
 		return opusHead{}, fmt.Errorf("%w: Opus stream lacks OpusTags", ErrCorrupt)
 	}
 
+	// AOSP OggWriter identifies its vendor as libopus with no comments.
+	head.androidTags = bytes.Equal(packets[1], []byte("OpusTags\x07\x00\x00\x00libopus\x00\x00\x00\x00"))
 	return head, nil
 }
 
@@ -179,6 +186,10 @@ func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 		return nil
 	}
 
+	if s.packetStartPages > 0 || (s.head.androidTags && s.granule == 0 && page.granule == 0) {
+		return s.decodePacketStartPage(page, out)
+	}
+
 	if page.granule <= s.granule {
 		return fmt.Errorf("%w: Ogg granule position %d does not advance past %d", ErrCorrupt, page.granule, s.granule)
 	}
@@ -198,6 +209,25 @@ func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 	s.granule = page.granule
 
 	return s.emit(out, kept)
+}
+
+// Android's OggWriter flushes one packet per page, timestamps its start
+// rather than its end, and closes at EOF without marking an EOS page. Do
+// not guess timing: each next start must equal the actual decoded sample count.
+func (s *opusStream) decodePacketStartPage(page oggPackets, out *normaliser) error {
+	if page.last || len(page.packets) != 1 || page.granule != s.granule {
+		return fmt.Errorf("%w: inconsistent Ogg packet-start timestamps", ErrCorrupt)
+	}
+	if err := s.decodePackets(page.packets, out); err != nil {
+		return err
+	}
+	frames := uint64(len(s.page))
+	if frames == 0 {
+		return fmt.Errorf("%w: empty Opus packet", ErrCorrupt)
+	}
+	s.packetStartPages++
+	s.granule += frames
+	return s.emit(out, frames)
 }
 
 func (s *opusStream) decodePackets(packets [][]byte, out *normaliser) error {
