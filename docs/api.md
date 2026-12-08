@@ -366,7 +366,7 @@ and gets the `error` only.
 
 | Code | Cause |
 |---|---|
-| `invalid` | A malformed event or one over a limit; a known event in the wrong state; an unsupported audio format; an empty or too long text; an unknown voice, with the list of voices |
+| `invalid` | A malformed event or one over a limit; a known event in the wrong state; an unsupported audio format; a recording that decodes to no audio, such as one or two frames at 48 kHz; an empty or too long text; an unknown voice, with the list of voices |
 | `busy` | Every transcription or speech slot is taken, also for a sentence in the middle of a stream |
 | `timeout` | The request took longer than `request.timeout`, or the stream reached `maxStreamDuration` |
 | `upstream` | llama-swap failed, sent no audio or broke off its audio |
