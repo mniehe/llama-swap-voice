@@ -193,11 +193,11 @@ hosted CI and no push hook: run `nix flake check` yourself before every push.
 gofmt -l . && go vet ./... && golangci-lint run ./...   # gofmt -l must print nothing
 go test ./...
 go test -race -timeout 30m ./...     # when the change touches goroutines, channels, locks, internal/openai, internal/pipeline or internal/wyoming; the timeout matches nix/checks.nix, because internal/audio takes about 70 seconds on 16 cores and 200 seconds on two
-go test -run '^$' -fuzz '^FuzzNormaliseUpload$' -fuzztime 30s ./internal/audio   # when the change touches an upload parser
-go test -run '^$' -fuzz '^FuzzStretcher$' -fuzztime 30s ./internal/audio   # when the change touches the time-stretch
-go test -run '^$' -fuzz '^FuzzCorrelate$' -fuzztime 30s ./internal/fft   # when the change touches the FFT correlator
-go test -run '^$' -fuzz '^FuzzReadEvent$' -fuzztime 30s ./internal/wyoming   # when the change touches the Wyoming event codec
-go test -run '^$' -fuzz '^FuzzSplitter$' -fuzztime 30s ./internal/wyoming    # when the change touches the Wyoming sentence splitter
+go test -run '^$' -fuzz '^FuzzNormaliseUpload$' -fuzztime 30s -fuzzminimizetime 100x ./internal/audio   # when the change touches an upload parser
+go test -run '^$' -fuzz '^FuzzStretcher$' -fuzztime 30s -fuzzminimizetime 100x ./internal/audio   # when the change touches the time-stretch
+go test -run '^$' -fuzz '^FuzzCorrelate$' -fuzztime 30s -fuzzminimizetime 100x ./internal/fft   # when the change touches the FFT correlator
+go test -run '^$' -fuzz '^FuzzReadEvent$' -fuzztime 30s -fuzzminimizetime 100x ./internal/wyoming   # when the change touches the Wyoming event codec
+go test -run '^$' -fuzz '^FuzzSplitter$' -fuzztime 30s -fuzzminimizetime 100x ./internal/wyoming    # when the change touches the Wyoming sentence splitter
 nix flake check                      # before a push: race tests, lint, gofmt, alejandra, Opus conformance, no fused multiply-adds in internal/fft (amd64 v3 and arm64), package version, gomod2nix sync, NixOS module eval, VM tests (with and without llama-swap, the Wyoming round trip, the Wyoming address test), TTS server config and GGUF pins, duration corpus, the Python server's tests and weights pin
 nix build -L .#checks.x86_64-linux.qwen-tts-server-tests   # when the change touches python/ or nix/qwen-tts-server/
 nix build -L --no-link .#checks.x86_64-linux.module-eval .#checks.x86_64-linux.duration-corpus .#checks.x86_64-linux.module-model-pins .#checks.x86_64-linux.module-qwen-tts-config .#checks.x86_64-linux.module-vm .#checks.x86_64-linux.module-llama-swap-vm .#checks.x86_64-linux.module-wyoming-vm   # when the change touches nix/module.nix, nix/llama-swap.nix, nix/models.nix, nix/qwen-tts-config.nix, nix/tests/ or python/qwen_tts_server/config.py
@@ -209,9 +209,12 @@ upload decoding, `FuzzOpusPacket` for Opus packets, `FuzzStretcher` for WSOLA,
 `FuzzReadEvent` (in `./internal/wyoming`) for the Wyoming event reader,
 `FuzzSplitter` (in `./internal/wyoming`) for the sentence splitter,
 `FuzzCorrelate` (in `./internal/fft`) for the FFT correlator.
-A passing target that does not reach the change is not coverage. No target
-reaches `NewWAVReader` in `wavreader.go`; a change to its header parsing adds
-one.
+A passing target that does not reach the change is not coverage. Keep
+`-fuzzminimizetime 100x`: the default lets the engine minimise one input for
+60 seconds, longer than the whole run, and the run then reports 0 execs/sec.
+Drop the flag only to shrink a crashing input the run has already found. No
+target reaches `NewWAVReader` in `wavreader.go`; a change to its header
+parsing adds one.
 
 Also exercise the changed path once for real when a llama-swap is reachable:
 run the service and send the `curl` requests from `README.md` § Quick start.
