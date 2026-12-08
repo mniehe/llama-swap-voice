@@ -748,9 +748,10 @@ func TestNormaliseUpload_OpusPacketlessPageGranule_TrustOnlyNoPosition(t *testin
 		granule uint64
 		want    int
 	}{
-		"no position":            {granule: noGranule, want: fixtureFrames},
-		"above the signed range": {granule: maxGranule + 1, want: untrimmedFrames},
-		"small ordinary granule": {granule: 1, want: untrimmedFrames},
+		"no position":             {granule: noGranule, want: fixtureFrames},
+		"above the signed range":  {granule: maxGranule + 1, want: untrimmedFrames},
+		"small ordinary granule":  {granule: 1, want: untrimmedFrames},
+		"previous page's granule": {granule: speechPreviousGranule, want: untrimmedFrames},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
