@@ -28,6 +28,13 @@ const (
 
 	// 120 ms at 48 kHz, the longest packet Opus allows.
 	opusMaxPacketFrames = 5760
+
+	// Ogg reserves -1, every bit set, for a page on which no packet ends, and
+	// granule positions are signed, so a larger value is no position at all.
+	maxGranule = math.MaxInt64
+
+	// 48 kHz frames that make one 16 kHz output sample.
+	opusFramesPerSample = opusRate / targetRate
 )
 
 type opusHead struct {
@@ -38,9 +45,11 @@ type opusHead struct {
 
 // opusStream trims the stream to what the encoder meant to play: the
 // pre-skip comes off the front, and the end-of-stream page loses its padding
-// only when every granule position so far stamped the end of its page's
-// audio. trusted turns false at the first position that does not, and never
-// turns back.
+// only when the timeline is trusted. The first audio page's granule position
+// must cover the frames decoded on it, since its origin is unknown; each later
+// one must advance by exactly the frames its page decoded; none may exceed
+// maxGranule. trusted turns false at the first position that breaks this, and
+// never turns back. played counts the frames written after the pre-skip.
 type opusStream struct {
 	decoder  opus.Decoder
 	head     opusHead
@@ -53,7 +62,7 @@ type opusStream struct {
 	ended    bool
 	started  bool
 	trusted  bool
-	played   bool
+	played   int
 }
 
 func decodeOpus(data []byte, out *normaliser) error {
@@ -200,12 +209,17 @@ func (s *opusStream) decodePage(page oggPackets, out *normaliser) error {
 
 // keptFrames returns how many of a page's decoded frames to keep. Every page
 // but the last keeps them all and either confirms or breaks the trust in the
-// timeline. The last keeps only as far as its granule position advances, when
+// timeline; a position above maxGranule always breaks it. The last keeps only as far as its granule position advances, when
 // the timeline is trusted and that distance fits the page; a zero distance
 // drops the page, as RFC 7845 allows. Each subtraction follows a comparison
 // that proves it cannot wrap.
 func (s *opusStream) keptFrames(page oggPackets, decoded uint64) uint64 {
 	previous := s.granule
+	if page.granule > maxGranule {
+		s.trusted = false
+		return decoded
+	}
+
 	if !page.last {
 		s.trusted = s.endStamped(previous, page.granule, decoded)
 		return decoded
@@ -262,12 +276,12 @@ func (s *opusStream) decodePackets(packets [][]byte, out *normaliser) error {
 }
 
 // emit writes the kept frames of the page past what remains of the pre-skip.
-// When the trim would leave a stream that has played nothing with nothing to
-// play, while the whole page would play, the whole page is kept: a granule
-// that discards every frame of real audio is wrong about that audio.
+// When the trim would leave the stream too few frames for one output sample,
+// while the whole page would give one, the whole page is kept: a granule that
+// discards every sample of real audio is wrong about that audio.
 func (s *opusStream) emit(out *normaliser, kept uint64) error {
 	audio := s.page[:kept]
-	if !s.played && len(audio) <= s.skipping && len(s.page) > s.skipping {
+	if s.playable(len(audio)) < opusFramesPerSample && s.playable(len(s.page)) >= opusFramesPerSample {
 		audio = s.page
 	}
 	s.page = s.page[:0]
@@ -275,11 +289,17 @@ func (s *opusStream) emit(out *normaliser, kept uint64) error {
 	skipped := min(s.skipping, len(audio))
 	s.skipping -= skipped
 	audio = audio[skipped:]
-	s.played = s.played || len(audio) > 0
+	s.played += len(audio)
 
 	for index := range audio {
 		audio[index] *= s.head.gain
 	}
 
 	return out.write(audio)
+}
+
+// playable returns the frames the stream will have played once frames more
+// of this page are written past what remains of the pre-skip.
+func (s *opusStream) playable(frames int) int {
+	return s.played + max(0, frames-s.skipping)
 }

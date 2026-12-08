@@ -63,7 +63,9 @@ const (
 	speechFirstGranule    = 48000
 	speechPreviousGranule = 96000
 	opusDecimation        = opusRate / targetRate
-	untrimmedFrames       = (speechOpusPackets*opusPacketGranules - fixturePreSkip) / opusDecimation
+	// Moves speech.opus's timeline so its final granule is math.MaxUint64.
+	topShift        = math.MaxUint64 - speechPreviousGranule - fixturePreSkip
+	untrimmedFrames = (speechOpusPackets*opusPacketGranules - fixturePreSkip) / opusDecimation
 )
 
 // A two-byte Opus packet holding six 20 ms CELT frames: 120 ms of audio,
@@ -717,7 +719,13 @@ func TestNormaliseUpload_OpusUntrustedTimeline_KeepsFinalPage(t *testing.T) {
 			previous: speechFirstGranule - opusPacketGranules,
 			final:    speechFirstGranule - opusPacketGranules + fixturePreSkip,
 		},
-		"previous near the largest": {previous: math.MaxUint64 - 1, final: math.MaxUint64},
+		"previous near the largest":  {previous: math.MaxUint64 - 1, final: math.MaxUint64},
+		"middle page has no granule": {previous: noGranule},
+		"whole timeline above the largest signed position": {
+			first:    speechFirstGranule + topShift,
+			previous: speechPreviousGranule + topShift,
+			final:    speechPreviousGranule + fixturePreSkip + topShift,
+		},
 	}
 	for name, granules := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -884,6 +892,26 @@ func TestNormaliseUpload_WAVDataSize_MustMatch(t *testing.T) {
 			require.ErrorIs(t, err, ErrCorrupt)
 		})
 	}
+}
+
+// At 48 kHz three source frames make one 16 kHz sample, so two frames decode
+// to no output at all.
+func TestNormaliseUpload_WAVBelowOneSample_NoAudio(t *testing.T) {
+	const framesPerSample = maxSourceRate / targetRate
+	wav := func(frames int) []byte {
+		return wavSpec{tag: formatPCM, rate: maxSourceRate, bits: pcm16Bits, channels: [][]float32{silence(frames)}}.bytes()
+	}
+
+	t.Run("one frame short of a sample", func(t *testing.T) {
+		_, err := NormaliseUpload(t.Context(), bytes.NewReader(wav(framesPerSample-1)), limits)
+
+		require.ErrorIs(t, err, ErrCorrupt)
+		assert.Contains(t, err.Error(), noAudioText)
+	})
+
+	t.Run("one sample", func(t *testing.T) {
+		assert.Len(t, normalise(t, wav(framesPerSample)).samples, 1)
+	})
 }
 
 func TestNormaliseUpload_NoAudio_Corrupt(t *testing.T) {
