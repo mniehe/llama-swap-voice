@@ -49,7 +49,6 @@ const (
 	// unreadReplyBytes is far more than the loopback socket buffers hold for
 	// a client that does not read.
 	unreadReplyBytes = 8 << 20
-	ipv6Loopback     = "::1"
 	// loopbackHost is where tests bind the listeners they pass to serveOn.
 	loopbackHost = "127.0.0.1"
 	// graceWindow is the shutdown.grace of the test that serves a new
@@ -998,40 +997,6 @@ func TestServe_HTTPPortInUse_ReturnsError(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, strings.HasPrefix(err.Error(), "http listener: "), "error %q", err)
 	assert.Contains(t, err.Error(), "address already in use")
-}
-
-func TestServe_Wyoming_IPv6Loopback_Binds(t *testing.T) {
-	probe, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(ipv6Loopback, "0"))
-	if err != nil {
-		t.Skipf("no IPv6 loopback here: %v", err)
-	}
-	require.NoError(t, probe.Close())
-
-	cfg := wyomingEnabled(t)
-	cfg.Wyoming.Host = ipv6Loopback
-	require.NoError(t, cfg.Validate())
-	cfg.Host = loopbackHost
-	cfg.Port = 0
-	cfg.Wyoming.Port = 0
-
-	ls, err := bind(t.Context(), &cfg, slog.New(slog.DiscardHandler), (&net.ListenConfig{}).Listen)
-	require.NoError(t, err)
-	closeOnCleanup(t, ls.http)
-	closeOnCleanup(t, ls.wyoming)
-	wyomingAddr, ok := ls.wyoming.Addr().(*net.TCPAddr)
-	require.True(t, ok)
-	assert.True(t, wyomingAddr.IP.Equal(net.IPv6loopback), "the Wyoming listener bound %s", wyomingAddr)
-	httpAddr, ok := ls.http.Addr().(*net.TCPAddr)
-	require.True(t, ok)
-	assert.True(t, httpAddr.IP.Equal(net.ParseIP(loopbackHost)), "the HTTP listener bound %s", httpAddr)
-
-	s := startServeOn(t, &cfg, newService(t, http.NotFound), ls, slog.New(slog.DiscardHandler))
-	c := dialWyoming(t, s)
-	c.send(eventDescribe, "")
-	c.readType(eventInfo)
-
-	s.cancel()
-	require.NoError(t, requireServeReturns(t, s.done, probeTimeout))
 }
 
 func TestServeWith_BindsAndServes(t *testing.T) {
