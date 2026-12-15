@@ -1,10 +1,12 @@
 package recordings
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -82,6 +84,7 @@ func TestRevision_LegacyFlaggedRelease_ReopensWithoutLosingCorrection(t *testing
 	plantPair(t, dir, plantedCorruptID, original)
 	s, _ := openStore(t, dir)
 	before := snapshot(t, s, plantedCorruptID)
+	audio := fileBytes(t, filepath.Join(dir, plantedCorruptID+opusSuffix))
 	assert.True(t, before.Recording.Keep)
 	assert.Equal(t, original, fileBytes(t, metadataPath(dir, plantedCorruptID)))
 	require.ErrorIs(t, s.SetKeep(plantedCorruptID, false), ErrFlaggedKept)
@@ -93,6 +96,7 @@ func TestRevision_LegacyFlaggedRelease_ReopensWithoutLosingCorrection(t *testing
 	assert.Equal(t, "new", got.Recording.CorrectText)
 	assert.Equal(t, "old", got.Recording.Transcript)
 	assert.Equal(t, before.Recording.At, got.Recording.At)
+	assert.Equal(t, audio, fileBytes(t, filepath.Join(dir, plantedCorruptID+opusSuffix)))
 	assert.ErrorIs(t, reopened.SetKeepIfRevision(plantedCorruptID, before.Revision, true), ErrConflict)
 }
 
@@ -115,11 +119,14 @@ func TestRevision_WriteFailure_LeavesEverythingUnchanged(t *testing.T) {
 	metadata := fileBytes(t, metadataPath(dir, rec.ID))
 	audio := fileBytes(t, filepath.Join(dir, rec.ID+opusSuffix))
 	size := recordingBytes(t, dir, rec)
+	indexBytes := s.byID[rec.ID].jsonBytes
 	s.write = func(string, []byte) error { return fmt.Errorf("injected write failure") }
 	require.Error(t, s.SetKeepIfRevision(rec.ID, before.Revision, true))
 	assert.Equal(t, metadata, fileBytes(t, metadataPath(dir, rec.ID)))
 	assert.Equal(t, audio, fileBytes(t, filepath.Join(dir, rec.ID+opusSuffix)))
 	assert.Equal(t, size, recordingBytes(t, dir, rec))
+	assert.Equal(t, indexBytes, s.byID[rec.ID].jsonBytes)
+	assert.Equal(t, []string{rec.ID}, ids(t, s))
 	assert.Equal(t, before, snapshot(t, s, rec.ID))
 	reopened, _ := openStore(t, dir)
 	assert.Equal(t, before, snapshot(t, reopened, rec.ID))
@@ -181,6 +188,9 @@ func TestRevision_LegacyUpgradeAtCap_UsesRealGrowthWithoutEviction(t *testing.T)
 			if slack == 0 {
 				require.NoError(t, err)
 				assert.True(t, snapshot(t, s, plantedCorruptID).Recording.Keep)
+				var fields map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(fileBytes(t, metadataPath(dir, plantedCorruptID)), &fields))
+				assert.JSONEq(t, `1`, string(fields["version"]))
 			} else {
 				require.ErrorIs(t, err, ErrFull)
 				assert.Equal(t, legacy, fileBytes(t, metadataPath(dir, plantedCorruptID)))
@@ -200,4 +210,81 @@ func TestRevision_CurrentFormat_UnsupportedMutationDoesNotRewrite(t *testing.T) 
 	require.NoError(t, os.WriteFile(metadataPath(dir, rec.ID), bad, 0o600))
 	require.Error(t, s.SetKeepIfRevision(rec.ID, old.Revision, false))
 	assert.Equal(t, bad, fileBytes(t, metadataPath(dir, rec.ID)))
+}
+
+func TestRevision_NewEncoding_PersistsAndChangesForIdenticalWrite(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := openStore(t, dir)
+	rec := save(t, s, "heard")
+	first := snapshot(t, s, rec.ID)
+	data := fileBytes(t, metadataPath(dir, rec.ID))
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &fields))
+	assert.JSONEq(t, `1`, string(fields["version"]))
+	var generation string
+	require.NoError(t, json.Unmarshal(fields["revision"], &generation))
+	assert.Regexp(t, `^[0-9a-f]{64}$`, generation)
+	reopened, _ := openStore(t, dir)
+	assert.Equal(t, first, snapshot(t, reopened, rec.ID))
+	require.NoError(t, reopened.SetKeep(rec.ID, false))
+	now := snapshot(t, reopened, rec.ID)
+	assert.NotEqual(t, first.Revision, now.Revision)
+	assert.ErrorIs(t, reopened.SetKeepIfRevision(rec.ID, first.Revision, true), ErrConflict)
+}
+
+func TestRevision_CurrentRelease_ExactCapAndNoEviction(t *testing.T) {
+	for _, slack := range []int64{0, -1} {
+		t.Run(fmt.Sprint(slack), func(t *testing.T) {
+			dir := t.TempDir()
+			s, _ := openStore(t, dir)
+			older := save(t, s, "older")
+			rec := save(t, s, "heard")
+			require.NoError(t, s.SetKeep(rec.ID, true))
+			before := snapshot(t, s, rec.ID)
+			bytes := fileBytes(t, metadataPath(dir, rec.ID))
+			// The fixed-width revision does not change length; false is one byte longer than true.
+			s.maxBytes = recordingBytes(t, dir, older) + recordingBytes(t, dir, rec) + 1 + slack
+			err := s.SetKeepIfRevision(rec.ID, before.Revision, false)
+			if slack == 0 {
+				require.NoError(t, err)
+				assert.False(t, snapshot(t, s, rec.ID).Recording.Keep)
+			} else {
+				require.ErrorIs(t, err, ErrFull)
+				assert.Equal(t, bytes, fileBytes(t, metadataPath(dir, rec.ID)))
+				assert.Equal(t, before, snapshot(t, s, rec.ID))
+			}
+			assert.Contains(t, ids(t, s), older.ID)
+		})
+	}
+}
+
+func TestRevision_IdenticalLegacyFacadeWrite_InvalidatesToken(t *testing.T) {
+	s, _ := openStore(t, t.TempDir())
+	rec := save(t, s, "heard")
+	before := snapshot(t, s, rec.ID)
+	require.NoError(t, s.SetKeep(rec.ID, false))
+	after := snapshot(t, s, rec.ID)
+	assert.NotEqual(t, before.Revision, after.Revision)
+	assert.ErrorIs(t, s.SetKeepIfRevision(rec.ID, before.Revision, true), ErrConflict)
+}
+
+func TestRevision_MetadataBound_AtLimitAcceptedAndGrowthRejected(t *testing.T) {
+	const limit = 7 << 20
+	dir := t.TempDir()
+	prefix := `{"version":1,"revision":"` + strings.Repeat("a", 64) + `","at":"2026-11-25T12:00:00Z","durationMs":500,"source":"openai","transcript":"`
+	suffix := `","keep":true,"transcriptionError":false,"correctText":"","profiles":[]}`
+	data := []byte(prefix + strings.Repeat("x", limit-len(prefix)-len(suffix)) + suffix)
+	require.Len(t, data, limit)
+	plantPair(t, dir, plantedCorruptID, data)
+	s, _ := openStore(t, dir)
+	before := snapshot(t, s, plantedCorruptID)
+	require.NoError(t, s.SetKeepIfRevision(plantedCorruptID, before.Revision, true))
+	after := snapshot(t, s, plantedCorruptID)
+	assert.Equal(t, limit, len(fileBytes(t, metadataPath(dir, plantedCorruptID))))
+	// false is one byte longer than true, exceeding the read bound.
+	err := s.SetKeepIfRevision(plantedCorruptID, after.Revision, false)
+	require.ErrorIs(t, err, ErrInvalid)
+	assert.Equal(t, after.Revision, snapshot(t, s, plantedCorruptID).Revision)
+	assert.True(t, snapshot(t, s, plantedCorruptID).Recording.Keep)
+	assert.Equal(t, limit, len(fileBytes(t, metadataPath(dir, plantedCorruptID))))
 }
