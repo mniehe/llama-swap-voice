@@ -218,18 +218,18 @@ func TestRevision_NewEncoding_PersistsAndChangesForIdenticalWrite(t *testing.T) 
 	rec := save(t, s, "heard")
 	first := snapshot(t, s, rec.ID)
 	data := fileBytes(t, metadataPath(dir, rec.ID))
-	var fields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(data, &fields))
-	assert.JSONEq(t, `1`, string(fields["version"]))
-	var generation string
-	require.NoError(t, json.Unmarshal(fields["revision"], &generation))
-	assert.Regexp(t, `^[0-9a-f]{64}$`, generation)
 	reopened, _ := openStore(t, dir)
 	assert.Equal(t, first, snapshot(t, reopened, rec.ID))
 	require.NoError(t, reopened.SetKeep(rec.ID, false))
 	now := snapshot(t, reopened, rec.ID)
 	assert.NotEqual(t, first.Revision, now.Revision)
 	assert.ErrorIs(t, reopened.SetKeepIfRevision(rec.ID, first.Revision, true), ErrConflict)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &fields))
+	assert.JSONEq(t, `1`, string(fields["version"]))
+	var generation string
+	require.NoError(t, json.Unmarshal(fields["revision"], &generation))
+	assert.Regexp(t, `^[0-9a-f]{64}$`, generation)
 }
 
 func TestRevision_CurrentRelease_ExactCapAndNoEviction(t *testing.T) {
@@ -256,16 +256,6 @@ func TestRevision_CurrentRelease_ExactCapAndNoEviction(t *testing.T) {
 			assert.Contains(t, ids(t, s), older.ID)
 		})
 	}
-}
-
-func TestRevision_IdenticalLegacyFacadeWrite_InvalidatesToken(t *testing.T) {
-	s, _ := openStore(t, t.TempDir())
-	rec := save(t, s, "heard")
-	before := snapshot(t, s, rec.ID)
-	require.NoError(t, s.SetKeep(rec.ID, false))
-	after := snapshot(t, s, rec.ID)
-	assert.NotEqual(t, before.Revision, after.Revision)
-	assert.ErrorIs(t, s.SetKeepIfRevision(rec.ID, before.Revision, true), ErrConflict)
 }
 
 func TestRevision_MetadataBound_AtLimitAcceptedAndGrowthRejected(t *testing.T) {

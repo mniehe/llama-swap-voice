@@ -273,7 +273,7 @@ was sent to the ASR model as Ogg Opus (16 kHz mono, 32 kbps, about 14 MB an
 hour), and `<id>.json`:
 
 ```json
-{"at":"2026-11-25T15:30:00.123456789Z","durationMs":2140,"source":"wyoming","transcript":"Turn of the kitten lights.","keep":true,"transcriptionError":true,"correctText":"Turn off the kitchen lights.","profiles":["3f9a1c0b7d2e4a65"]}
+{"version":1,"revision":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","at":"2026-11-25T15:30:00.123456789Z","durationMs":2140,"source":"wyoming","transcript":"Turn of the kitten lights.","keep":true,"transcriptionError":true,"correctText":"Turn off the kitchen lights.","profiles":["3f9a1c0b7d2e4a65"]}
 ```
 
 `source` is `openai` for the HTTP API and `wyoming` for the Wyoming
@@ -282,13 +282,21 @@ transcription finished and the recording was queued, not when it was saved.
 The id is that time to the second and a random suffix, such as
 `20261125T153000Z-1a2b3c4d`.
 
+The current format has `version` 1 and a randomly generated `revision` that
+changes on each metadata write. An older file without these fields is read
+without rewriting it; a later edit writes the current format. Unsupported or
+malformed versions are left on disk rather than read as older files.
+
 `transcriptionError`, `correctText` and `profiles` hold the review you save
 on the recording's page. `transcriptionError` is `true` when the transcript
-is wrong; such a recording always has `keep` set, and the service treats a
-`.json` with `transcriptionError` `true` as kept even when its `keep` says
-`false`, so it never expires or evicts one. `correctText` is what was
-said, at most 16 KiB with each line break stored as one LF, and is empty
-when the flag is off. With the flag on,
+is wrong. In legacy files without a version, a flagged recording is treated
+as kept even if `keep` is `false`. In the current format `keep` is independent
+of the flag: an internal revision-checked release can make a corrected
+recording temporary without dropping its correction, including after a
+restart. The existing unversioned page and forms do not expose that release:
+they still keep flagged recordings and refuse a keep-only release while the
+flag remains set. `correctText` is what was said, at most 16 KiB with each
+line break stored as one LF, and is empty when the flag is off. With the flag on,
 an empty `correctText` means the recogniser wrote text when nobody spoke.
 `profiles` holds the ids of the recording's speakers. `transcript` always
 holds what the recogniser returned; a review never changes it. A `.json`
@@ -323,8 +331,10 @@ it again; deleting it removes every profile from every recording.
 Rolling back to a release without the review loses it: an older release
 reads these files, but when it rewrites one, for a change of its keep mark,
 it drops the review fields. A recording that was flagged then keeps only its
-`keep`. An older release leaves `profiles.json` alone and does not count it
-toward the cap.
+`keep`. A release predating versioned metadata also discards its revision on
+a metadata rewrite and treats flagged files as kept, even if a newer release
+had made one temporary. An older release leaves `profiles.json` alone and
+does not count it toward the cap.
 
 The service deletes recordings that are not kept and are older than 7 days,
 once when it starts and then every hour. The two files of all recordings
