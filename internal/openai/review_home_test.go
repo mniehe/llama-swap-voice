@@ -37,14 +37,14 @@ func TestReviewHome_Newest_NativePlaybackAndEscaping(t *testing.T) {
 	page := string(readBody(t, resp))
 	assert.Contains(t, page, escapedTranscript)
 	assert.Contains(t, page, `<audio controls preload="none" src="/recordings/`+newest.ID+`/audio">`)
-	assert.NotContains(t, page, older.ID)
+	assert.Contains(t, page, `href="/recordings/review?id=`+older.ID+`"`)
 	assert.NotContains(t, page, "autoplay")
 	assert.Equal(t, "frame-ancestors 'none'", resp.Header.Get("Content-Security-Policy"))
 }
 
 func TestReviewRoutes_Disabled_NotFound(t *testing.T) {
 	h := newHarness(t, serveTranscript(t, recordedText))
-	for _, path := range []string{"/recordings/review", "/recordings/assets/review.css", "/recordings/assets/theme.js", "/recordings/assets/htmx.min.js"} {
+	for _, path := range []string{"/recordings/review", "/recordings/assets/review.css", "/recordings/assets/theme.js", "/recordings/assets/navigation.js", "/recordings/assets/htmx.min.js"} {
 		resp := h.get(path)
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode, "%s", path)
 	}
@@ -52,7 +52,7 @@ func TestReviewRoutes_Disabled_NotFound(t *testing.T) {
 
 func TestReviewAssets_ProtectedAndEmbedded(t *testing.T) {
 	h, _, _ := newRecordingHarness(t, recordedText)
-	for _, path := range []string{"/recordings/review", "/recordings/assets/review.css", "/recordings/assets/theme.js", "/recordings/assets/htmx.min.js"} {
+	for _, path := range []string{"/recordings/review", "/recordings/assets/review.css", "/recordings/assets/theme.js", "/recordings/assets/navigation.js", "/recordings/assets/htmx.min.js"} {
 		denied := h.requestAs(http.MethodGet, path, "evil.example", "", nil)
 		assert.Equal(t, http.StatusForbidden, denied.StatusCode, "%s", path)
 		assert.Equal(t, "no-store", denied.Header.Get("Cache-Control"), "%s", path)
@@ -88,4 +88,38 @@ func TestReviewRead_StorageFailure_LoggedGenericError(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "private disk failure")
 	assert.Contains(t, logs.String(), "recording request failed")
 	assert.Contains(t, logs.String(), "private disk failure")
+}
+
+func TestReviewHome_Selection_NavigatesCurrentOrder(t *testing.T) {
+	h, store, _ := newRecordingHarness(t, recordedText)
+	for i := range 3 {
+		require.Equal(t, http.StatusOK, h.transcribe(nil, []byte(streamedWAV)).StatusCode)
+		waitForRecordings(t, store, i+1)
+	}
+	rows := waitForRecordings(t, store, 3)
+	newest, middle, oldest := rows[0].ID, rows[1].ID, rows[2].ID
+	resp := h.get("/recordings/review?id=" + middle)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	page := string(readBody(t, resp))
+	assert.Contains(t, page, `src="/recordings/`+middle+`/audio"`)
+	assert.Contains(t, page, `href="/recordings/review?id=`+oldest+`"`)
+	assert.Contains(t, page, `href="/recordings/review?id=`+newest+`"`)
+	invalid := h.get("/recordings/review?id=invalid")
+	assert.Equal(t, http.StatusOK, invalid.StatusCode)
+	assert.Contains(t, string(readBody(t, invalid)), "Recording unavailable")
+	for _, id := range []string{"", "20261125T153200Z-deadbeef"} {
+		stale := h.get("/recordings/review?id=" + id)
+		assert.Equal(t, http.StatusOK, stale.StatusCode)
+		body := string(readBody(t, stale))
+		assert.Contains(t, body, "Recording unavailable")
+		assert.Contains(t, body, `href="/recordings/review"`)
+		assert.NotContains(t, body, "<audio")
+	}
+	oldestPage := string(readBody(t, h.get("/recordings/review?id="+oldest)))
+	assert.NotContains(t, oldestPage, `data-direction="older"`)
+	assert.Contains(t, oldestPage, `href="/recordings/review?id=`+middle+`"`)
+	newestPage := string(readBody(t, h.get("/recordings/review?id="+newest)))
+	assert.NotContains(t, newestPage, `data-direction="newer"`)
+	assert.Contains(t, newestPage, `href="/recordings/review?id=`+middle+`"`)
+
 }

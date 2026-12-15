@@ -178,6 +178,7 @@ func (s *Server) recordingRoutes() []route {
 	return []route{
 		{http.MethodGet, recordingsRoute, s.allowedHost(s.handleRecordings)},
 		{http.MethodGet, recordingsRoute + "/assets/review.css", notStored(s.allowedHost(s.handleReviewAsset))},
+		{http.MethodGet, recordingsRoute + "/assets/navigation.js", notStored(s.allowedHost(s.handleReviewAsset))},
 		{http.MethodGet, recordingsRoute + "/assets/theme.js", notStored(s.allowedHost(s.handleReviewAsset))},
 		{http.MethodGet, recordingsRoute + "/assets/htmx.min.js", notStored(s.allowedHost(s.handleReviewAsset))},
 		{http.MethodGet, recording, notStored(s.allowedHost(s.recordingPageOrSpecial))},
