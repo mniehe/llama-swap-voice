@@ -465,7 +465,9 @@ The repository is MIT, and so is the Qwen TTS server's own code.
 
 A binary of the service also includes
 [shine-mp3](https://github.com/braheezy/shine-mp3), which is LGPL-2.0, and
-links [libopus](https://opus-codec.org), which is BSD-3-Clause.
+links [libopus](https://opus-codec.org), which is BSD-3-Clause. The Review page uses [templ](https://github.com/a-h/templ) v0.3.1118 (MIT). It also embeds [htmx](https://htmx.org/) v2.0.8 (Zero-Clause BSD, 0BSD), with its licence in `internal/openai/reviewassets/HTMX-LICENSE`. The vendored `htmx.min.js` comes from `https://unpkg.com/htmx.org@2.0.8/dist/htmx.min.js` and has SHA-256 `22283ef68cb7545914f0a88a1bdedc7256a703d1d580c1d255217d0a50d31313`; it is not loaded by the read-only Review page.
+
+After changing `internal/openai/review.templ`, regenerate and commit its Go output with `nix develop -c go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate`. After a Go module change, regenerate `gomod2nix.toml` with `nix develop -c gomod2nix generate`.
 
 The Qwen3 models are Apache-2.0. The Qwen team publishes them, and
 [ggml-org](https://huggingface.co/ggml-org) converts them to GGUF. The

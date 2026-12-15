@@ -3,6 +3,7 @@ module github.com/mniehe/llama-swap-voice
 go 1.27.1
 
 require (
+	github.com/a-h/templ v0.3.1118
 	github.com/braheezy/shine-mp3 v0.2.0
 	github.com/go-fft/fft v0.49.0
 	github.com/hajimehoshi/go-mp3 v0.3.4
@@ -22,5 +23,5 @@ require (
 	github.com/mitchellh/copystructure v1.2.0 // indirect
 	github.com/mitchellh/reflectwalk v1.0.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )
