@@ -16,6 +16,7 @@ tr.flagged { background: #fbeeee; }
 </head>
 <body>
 <h1>Recordings</h1>
+<p><a href="/recordings/review">Review newest recording</a></p>
 <p>Showing {{len .Rows}} of {{.Total}} recordings. A recording that is not kept is deleted after {{retentionDays}} days. Open a recording to review it. <a href="/recordings/profiles">Speaker profiles</a></p>
 {{if .Rows}}
 <table>

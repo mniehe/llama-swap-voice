@@ -1,0 +1,40 @@
+package openai
+
+templ reviewHome(row *recordingRow, unavailable bool) {
+ <!DOCTYPE html>
+ <html lang="en">
+  <head>
+   <meta charset="utf-8"/>
+   <meta name="viewport" content="width=device-width, initial-scale=1"/>
+   <title>Review · Voice</title>
+   <link rel="stylesheet" href="/recordings/assets/review.css"/>
+   <script src="/recordings/assets/theme.js" defer></script>
+  </head>
+  <body>
+   <header class="top"><a class="brand" href="/recordings/review">Voice</a>
+    <nav aria-label="Voice"><a aria-current="page" href="/recordings/review">Review</a><a href="/recordings">Library</a><a href="/recordings/profiles">Speakers</a></nav>
+    <label class="theme">Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+   </header>
+   <main><article class="record">
+    if row != nil {
+     <h1>Review</h1>
+     <div class="details"><time datetime={ row.At }>{ row.Shown } UTC</time><span>{ row.Source } · { row.Length }</span></div>
+     <audio controls preload="none" src={ templ.SafeURL("/recordings/" + row.ID + "/audio") }></audio>
+     <p class="quote">{ row.Transcript }</p>
+     if row.TranscriptionError {
+      <p>Transcription error</p>
+     }
+     if row.Keep {
+      <p class="muted">Kept</p>
+     }
+     <section class="assignment"><h2>Speakers</h2><p>{ row.Speakers }</p></section>
+     <a class="button" href={ templ.SafeURL("/recordings/" + row.ID) }>Open recording</a>
+    } else if unavailable {
+     <h1>Recording unavailable</h1><p>The newest recording is no longer available. Refresh or visit the Library.</p><a class="button" href="/recordings">Open Library</a>
+    } else {
+     <h1>No recordings yet</h1><p>New recordings will appear here when recording is enabled and a transcription is saved.</p><a class="button" href="/recordings">Open Library</a>
+    }
+   </article></main>
+  </body>
+ </html>
+}

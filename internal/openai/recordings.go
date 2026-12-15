@@ -177,13 +177,25 @@ func (s *Server) recordingRoutes() []route {
 	// own.
 	return []route{
 		{http.MethodGet, recordingsRoute, s.allowedHost(s.handleRecordings)},
-		{http.MethodGet, recording, s.allowedHost(orProfiles(s.handleRecording, s.handleProfiles))},
+		{http.MethodGet, recordingsRoute + "/assets/review.css", notStored(s.allowedHost(s.handleReviewAsset))},
+		{http.MethodGet, recordingsRoute + "/assets/theme.js", notStored(s.allowedHost(s.handleReviewAsset))},
+		{http.MethodGet, recordingsRoute + "/assets/htmx.min.js", notStored(s.allowedHost(s.handleReviewAsset))},
+		{http.MethodGet, recording, notStored(s.allowedHost(s.recordingPageOrSpecial))},
 		{http.MethodPost, recording, protect(orProfiles(s.handleRecordingEdit, s.handleProfileAdd))},
 		{http.MethodGet, recording + "/audio", notStored(s.allowedHost(s.handleRecordingAudio))},
 		{http.MethodPost, recording + "/keep", protect(s.handleRecordingKeep)},
 		{http.MethodPost, profile + "/rename", protect(s.handleProfileRename)},
 		{http.MethodPost, profile + "/delete", protect(s.handleProfileDelete)},
 	}
+}
+
+// recordingPageOrSpecial preserves the recording wildcard while reserving Review.
+func (s *Server) recordingPageOrSpecial(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue(recordingIDKey) == "review" {
+		notStored(s.handleReview)(w, r)
+		return
+	}
+	orProfiles(s.handleRecording, s.handleProfiles)(w, r)
 }
 
 // orProfiles routes a request for /recordings/profiles to profiles and any

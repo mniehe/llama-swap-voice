@@ -106,6 +106,8 @@ reading the recordings. The service never reads `X-Forwarded-Host`, so a
 reverse proxy must pass the public `Host` through unchanged, and that host
 must be in `recordings.allowedHosts`.
 
+`GET /recordings/review` opens the newest recording in a read-only Review home, or an empty message if there are none. If the newest recording disappears between listing and reading it, the page offers a link back to the Library. Its native audio player does not autoplay and works without JavaScript. Review links to Library, Speakers and the existing individual recording page; it makes no changes itself. The theme defaults to the system preference; the optional local script stores only the chosen theme in browser local storage. The Review page and its local assets under `/recordings/assets/` are available only with recordings enabled, use the same Host allow-list and send `Cache-Control: no-store` and `Content-Security-Policy: frame-ancestors 'none'`. No external assets are requested.
+
 `GET /recordings` returns an HTML page that needs no JavaScript. It lists the
 newest 100 recordings, newest first, each with its UTC time, its length, its
 source (`openai` or `wyoming`), the names of its speakers and the first
