@@ -1,6 +1,13 @@
 package openai
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http/httptest"
+
+	"github.com/mniehe/llama-swap-voice/internal/recordings"
 	"net/http"
 	"testing"
 
@@ -54,4 +61,31 @@ func TestReviewAssets_ProtectedAndEmbedded(t *testing.T) {
 		assert.Equal(t, "no-store", allowed.Header.Get("Cache-Control"), "%s", path)
 		assert.Equal(t, "frame-ancestors 'none'", allowed.Header.Get("Content-Security-Policy"), "%s", path)
 	}
+}
+
+func TestReviewRead_WrappedNotFound_ShowsUnavailable(t *testing.T) {
+	var logs bytes.Buffer
+	s := &Server{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/recordings/review", http.NoBody)
+	s.serveReview(w, req, nil, fmt.Errorf("read: %w", recordings.ErrNotFound))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), "Recording unavailable")
+	assert.Contains(t, w.Body.String(), `href="/recordings"`)
+	assert.NotContains(t, w.Body.String(), "No recordings yet")
+	assert.NotContains(t, logs.String(), "recording request failed")
+}
+
+func TestReviewRead_StorageFailure_LoggedGenericError(t *testing.T) {
+	var logs bytes.Buffer
+	s := &Server{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/recordings/review", http.NoBody)
+	s.serveReview(w, req, nil, errors.New("private disk failure"))
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, contentTypeJSON, w.Header().Get("Content-Type"))
+	assert.JSONEq(t, `{"error":{"message":"could not read the recording"}}`, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "private disk failure")
+	assert.Contains(t, logs.String(), "recording request failed")
+	assert.Contains(t, logs.String(), "private disk failure")
 }

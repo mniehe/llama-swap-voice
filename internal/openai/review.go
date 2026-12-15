@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+
+	"github.com/mniehe/llama-swap-voice/internal/recordings"
 )
 
 //go:embed reviewassets/*
@@ -18,16 +20,25 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, errors.New("could not list recordings"))
 		return
 	}
+	if len(list) == 0 {
+		s.serveReview(w, r, nil, nil)
+		return
+	}
+	rec, readErr := s.recordings.Recording(list[0].ID)
+	s.serveReview(w, r, &rec, readErr)
+}
+
+// serveReview writes the response to a full recording read.
+func (s *Server) serveReview(w http.ResponseWriter, r *http.Request, rec *recordings.Recording, readErr error) {
 	var row *recordingRow
-	unavailable := false
-	if len(list) != 0 {
-		rec, readErr := s.recordings.Recording(list[0].ID)
-		if readErr != nil {
-			unavailable = true
-		} else {
-			value := newRecordingRow(&rec)
-			row = &value
-		}
+	unavailable := errors.Is(readErr, recordings.ErrNotFound)
+	if readErr != nil && !unavailable {
+		s.recordingFailure(w, r, readErr)
+		return
+	}
+	if rec != nil && readErr == nil {
+		value := newRecordingRow(rec)
+		row = &value
 	}
 	var rendered bytes.Buffer
 	if err := reviewHome(row, unavailable).Render(r.Context(), &rendered); err != nil {
