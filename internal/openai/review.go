@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path"
 
@@ -17,6 +18,7 @@ var reviewAssets embed.FS
 func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 	list, _, err := s.recordings.List("", 1)
 	if err != nil {
+		s.log.Error("could not list recordings", slog.String("request_id", record(r).id), slog.Any("error", err))
 		s.writeError(w, http.StatusInternalServerError, errors.New("could not list recordings"))
 		return
 	}
