@@ -278,3 +278,20 @@ func TestRevision_MetadataBound_AtLimitAcceptedAndGrowthRejected(t *testing.T) {
 	assert.True(t, snapshot(t, s, plantedCorruptID).Recording.Keep)
 	assert.Equal(t, limit, len(fileBytes(t, metadataPath(dir, plantedCorruptID))))
 }
+
+func TestRevision_LegacyEmptyCorrection_ReleaseSurvivesReopen(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte(`{"at":"2026-11-25T12:00:00Z","durationMs":500,"source":"openai","transcript":"heard","keep":false,"transcriptionError":true,"correctText":"","profiles":[]}`)
+	plantPair(t, dir, plantedCorruptID, data)
+	s, _ := openStore(t, dir)
+	before := snapshot(t, s, plantedCorruptID)
+	require.True(t, before.Recording.Keep)
+	require.NoError(t, s.SetKeepIfRevision(plantedCorruptID, before.Revision, false))
+	reopened, _ := openStore(t, dir)
+	got := snapshot(t, reopened, plantedCorruptID)
+	assert.False(t, got.Recording.Keep)
+	assert.True(t, got.Recording.TranscriptionError)
+	assert.Empty(t, got.Recording.CorrectText)
+	assert.Equal(t, "heard", got.Recording.Transcript)
+	assert.Equal(t, before.Recording.At, got.Recording.At)
+}
