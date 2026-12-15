@@ -1,44 +1,67 @@
 # Every Go command runs inside the flake's dev shell: gcc, pkg-config and
 # golangci-lint are not on PATH outside it.
+shell: nix develop --command
+
 tools:
-  fmt: nix develop -c bash -c 'unformatted=$(gofmt -l .) || exit; echo "$unformatted"; test -z "$unformatted"'
-  vet: nix develop -c go vet ./...
-  lint: nix develop -c golangci-lint run ./...
-  test: nix develop -c go test ./...
-  race: nix develop -c go test -race -timeout 30m ./...
+  fmt: bash -c 'unformatted=$(gofmt -l .) || exit; echo "$unformatted"; test -z "$unformatted"'
+  vet: go vet ./...
+  lint: golangci-lint run ./...
+  test: go test ./...
+  race: go test -race -timeout 30m ./...
   pytest: nix build -L --no-link .#checks.x86_64-linux.qwen-tts-server-tests
+
+exclude:
+  - internal/fft/twiddles.go   # written by internal/fft/gentwiddle
 
 tags:
   audio: [internal/audio/**, internal/fft/**]
   voices: [internal/voices/**]
   upstream: [internal/upstream/**]
   server: [internal/openai/**, internal/pipeline/**, internal/wyoming/**]
+  recordings: [internal/recordings/**]
   runtime: [cmd/llama-swap-voice/**]
-  tts-server: [python/**, nix/qwen-tts-server/**]
+  tts-server: [python/qwen_tts_server/**, python/pyproject.toml, python/uv.lock, nix/qwen-tts-server/**]
+  tts-tests: [python/tests/**]
   build: [go.mod, go.sum, .golangci.yaml, .claude/review/review.yaml, flake.nix, flake.lock, gomod2nix.toml, nix/**, .cog.toml]
+  concurrent: [cmd/llama-swap-voice/**, internal/openai/**, internal/pipeline/**, internal/wyoming/**, internal/recordings/**, internal/upstream/**, python/qwen_tts_server/**]
   llm: [AGENTS.md, CLAUDE.md, .claude/review/*.md, .claude/review/review.yaml]
 
+# Priority order: max_dimensions keeps the first five selected.
 dimensions:
   - name: correctness
     criteria: correctness.md
     always: true
   - name: security
     criteria: security.md
-    tags: [audio, voices, upstream, server, runtime, build, tts-server]
+    tags: [audio, voices, upstream, server, recordings, runtime, build, tts-server]
+  - name: concurrency
+    criteria: concurrency-and-cancellation.md
+    tags: [concurrent]
   - name: failure-paths
     criteria: failure-path-review.md
     signals: [packages_touched>0]
   - name: qa
     criteria: qa.md
+    extends: tests.md
     signals: [code_without_tests, tests_changed]
   - name: design
     criteria: design.md
     signals: [packages_touched>=2, new_exported>0]
+  - name: testability
+    criteria: design-for-testability.md
+    signals: [new_exported>0]
   - name: prompt
     criteria: prompt.md
     tags: [llm]
 
-max_dimensions: 4
+max_dimensions: 5
+
+# A change under a critical tag gets every selected dimension at any size.
+# The list mirrors "Critical paths" in AGENTS.md.
+depth:
+  critical_tags: [audio, voices, upstream, server, recordings, runtime, build, tts-server]
+  single_below: 200
+  split_above: 1000
 
 verify_notes: |
   Run every Go command inside the flake's dev shell,
@@ -47,7 +70,12 @@ verify_notes: |
   running llama-swap: HTTP tests drive the real handlers against the fake
   upstream in internal/openai/harness_test.go, pipeline tests use their
   own fake in internal/pipeline/fake_test.go, and Wyoming tests use a fake
-  client and their own fake upstream in internal/wyoming/harness_test.go. opus-tools (opusinfo, opusdec)
+  client and their own fake upstream in internal/wyoming/harness_test.go.
+  Recordings tests open a real Store in t.TempDir() with a fake clock
+  (openStore in internal/recordings/store_test.go, newRecordingHarness in
+  internal/openai/recordings_test.go). Wyoming tests hold real-time socket
+  deadlines, so one can time out when other suites share the machine; rerun
+  a failing one alone before calling it a defect. opus-tools (opusinfo, opusdec)
   and ffmpeg are test oracles in internal/audio/oracle_test.go and
   internal/openai/speech_encoding_test.go whose checks skip silently when the
   tools are missing, so run with them present and use -v to confirm they ran.

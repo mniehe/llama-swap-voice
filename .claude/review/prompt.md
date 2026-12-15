@@ -32,8 +32,14 @@ code, `README.md`, `docs/`, test fixtures and code comments are out of scope.
 - The rules in AGENTS.md "Rules" match `.golangci.yaml` (gocritic all
   checks, gosec G115, govet shadow, errcheck blank and type assertions,
   misspell UK).
+- `depth.critical_tags` in `review.yaml` covers every critical path in
+  AGENTS.md and nothing AGENTS.md calls ordinary.
 - Every file and identifier a criteria file names exists, and each
-  criteria file stays near eighty lines.
+  criteria file stays near eighty lines, the idiom and detector tables of
+  the three lens copies aside.
+- The lens copies (`failure-path-review.md`,
+  `concurrency-and-cancellation.md`, `design-for-testability.md`) differ
+  from the Pantheon catalogue only inside `## Project shape`.
 - The confirmation list and the routine list in AGENTS.md "What needs
   confirmation" do not overlap or contradict `verify_notes`.
 

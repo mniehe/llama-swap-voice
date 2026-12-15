@@ -24,6 +24,18 @@ streams, so trace across files rather than reading hunks alone.
 - `internal/audio` decodes uploads into a `normaliser` and encodes replies
   through `NewEncoder`; `libopus.go` is the only cgo file.
 - `internal/upstream/upstream.go` talks to llama-swap; `Synthesize` retries once.
+- `internal/recordings` keeps each successful transcription as `<id>.opus`
+  beside `<id>.json` in one directory, with `profiles.json`.
+  `pipeline.Transcribe` hands the audio to `Store.Record` through
+  `pipeline.Config.Recorder`; `Store.Run` saves it. `writeAtomic` writes
+  through a temporary file and a rename, the `.opus` before the `.json`.
+  Three rules delete: `Collect` removes an unkept recording older than
+  `Retention`; `makeRoom` evicts the oldest unkept recordings to hold
+  `maxBytes`, and returns `ErrFull` rather than delete a kept one; `sweep`
+  removes temporary files and half pairs. A recording flagged
+  `TranscriptionError` counts as kept. `load` leaves a recording whose
+  metadata is unusable on disk, counted in `skipped`.
+  `internal/openai/recordings.go` serves the pages.
 - `docs/api.md` is the contract for endpoints, status codes and limits, and
   `docs/options.md` for environment variables and module options;
   `README.md` repeats some values.
@@ -45,6 +57,11 @@ streams, so trace across files rather than reading hunks alone.
 - `internal/openai/recovery.go`: `http.ErrAbortHandler` is re-panicked; once
   `committed` (`trackingWriter.wroteHeader`, `requestlog.go`) a recovered
   panic becomes `ErrAbortHandler`, never a JSON body appended to audio.
+- `internal/recordings`: `Store.Run` is the one goroutine; `startRecordings`
+  in `cmd/llama-swap-voice/main.go` starts it and its stop function ends
+  it. `mu` guards the index and is held across disk writes, `queueMu`
+  guards the save queue, and no path holds both. `Record` never waits on
+  the disk: it drops the item when the queue is full.
 - `cmd/llama-swap-voice/main.go` shutdown, three steps: `SetShuttingDown`
   and a `Grace` sleep; `drain` (`httpServer.Shutdown` bounded by `Total`);
   on timeout `cancelRequests` cancels the `BaseContext`, `httpServer.Close`,
@@ -61,8 +78,10 @@ streams, so trace across files rather than reading hunks alone.
    is not a named constant; non-test code importing `os/exec`.
 2. Concurrency: the invariants above; a lock held across a blocking channel
    send or receive, or I/O (`handOver` closing a waiter's channel under the
-   lock is non-blocking and correct); a goroutine with no owner that ends it
-   (non-test code starts two: `main.go` listen and `admission.close`).
+   lock is non-blocking and correct, and `recordings.Store` holds `mu`
+   across disk writes by design); a goroutine with no owner that ends it
+   (non-test code starts them in `main.go`, `admission.close`,
+   `wyoming/server.go` and, through `startRecordings`, `Store.Run`).
 3. Streaming: replies encode and write as audio arrives (`streamEncoded`,
    `flushWriter`); buffering a whole reply is a finding. The line is
    response commitment (`committed`): Opus construction writes the Ogg
