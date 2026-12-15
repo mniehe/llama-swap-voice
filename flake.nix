@@ -46,13 +46,9 @@
 
         packages = import ./nix/packages.nix {inherit pkgs version inputs;};
         go = packages.default.go;
-      in {
-        formatter = pkgs.alejandra;
-        inherit packages;
-        devShells = import ./nix/devshells.nix {inherit pkgs go;};
         # Only the Linux checks are run anywhere; Darwin gets the package and
         # the dev shell, not a gate nobody has seen pass.
-        checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+        allChecks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           import ./nix/checks.nix {
             inherit pkgs go version;
             package = packages.default;
@@ -60,6 +56,12 @@
           }
           // packages.qwen-tts-server.passthru.checks or {}
         );
+        vmNames = ["module-vm" "module-llama-swap-vm" "module-wyoming-vm"];
+      in {
+        formatter = pkgs.alejandra;
+        packages = packages // pkgs.lib.getAttrs (pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux vmNames) allChecks;
+        devShells = import ./nix/devshells.nix {inherit pkgs go;};
+        checks = builtins.removeAttrs allChecks vmNames;
       }
     )
     // {
