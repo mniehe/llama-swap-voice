@@ -86,7 +86,7 @@ the list above needs confirmation even when it is only a file edit.
   /upstream       # llama-swap client: TTS backends (llamacpp, qwentts), transcription, one retry, no redirects
   /voices         # Finds and checks voice clips at startup; the llamacpp backend reopens the clip on each request
 /nix                    # packages.nix (the build), checks.nix (what nix flake check runs), devshells.nix (nix develop), module.nix (nixosModules.default), llama-swap.nix (the module's llama-swap entries and unit changes), models.nix (pinned GGUFs), qwen-tts-config.nix (the TTS server's generated config)
-  /tests                # NixOS module checks: default.nix (lists them), eval.nix (assertions, generated environment, llama-swap settings), vm.nix (VM test against fake-upstream.py, a strict fake TTS and ASR upstream), llama-swap-vm.nix (VM test under nixpkgs' llama-swap with the fakes in fakes.nix and fake-model-server.py, and a Wyoming round trip), wyoming-vm.nix (Wyoming from a client VM: the address allow list and the firewall, one control at a time), wyoming-client.py (stdlib Wyoming client both VM tests drive), qwen-tts-config.nix (config.py loads the generated config), model-pins.nix (default GGUF pins, evaluation only), duration-corpus.nix with durations.nix and testdata/parse-duration.go (durations compared with Go)
+  /tests                # NixOS module tests; the three VM tests are flake packages, not checks, so nix flake check boots no VM: default.nix (lists them), eval.nix (assertions, generated environment, llama-swap settings), vm.nix (VM test against fake-upstream.py, a strict fake TTS and ASR upstream), llama-swap-vm.nix (VM test under nixpkgs' llama-swap with the fakes in fakes.nix and fake-model-server.py, and a Wyoming round trip), wyoming-vm.nix (Wyoming from a client VM: the address allow list and the firewall, one control at a time), wyoming-client.py (stdlib Wyoming client both VM tests drive), qwen-tts-config.nix (config.py loads the generated config), model-pins.nix (default GGUF pins, evaluation only), duration-corpus.nix with durations.nix and testdata/parse-duration.go (durations compared with Go)
   /qwen-tts-server      # The TTS server's CUDA environment (uv2nix), wheel overrides, weights pin, tests and launcher
 /python                 # qwen-tts-server: the faster-qwen3-tts HTTP server the qwentts backend calls; pyproject.toml and uv.lock pin its environment
   /qwen_tts_server      # app.py (endpoints), config.py, engine.py (the model), worker.py (the one CUDA thread), text.py, wav.py
@@ -188,7 +188,9 @@ A task is complete only when the commands below have run in this session,
 inside the dev shell, and their output shows success. Report the commands and
 results in the closing summary; "should pass" is not a result. There is no
 hosted CI and no push hook: run `nix flake check` yourself before every push.
-`cog bump` also runs it.
+`cog bump` also runs it. `nix flake check` boots no virtual machine, so it
+runs on Linux without KVM, and neither it nor `cog bump` runs the three VM
+tests. The paragraph after the commands says when to build them.
 
 ```bash
 gofmt -l . && go vet ./... && golangci-lint run ./...   # gofmt -l must print nothing
@@ -199,11 +201,22 @@ go test -run '^$' -fuzz '^FuzzStretcher$' -fuzztime 30s -fuzzminimizetime 100x .
 go test -run '^$' -fuzz '^FuzzCorrelate$' -fuzztime 30s -fuzzminimizetime 100x ./internal/fft   # when the change touches the FFT correlator
 go test -run '^$' -fuzz '^FuzzReadEvent$' -fuzztime 30s -fuzzminimizetime 100x ./internal/wyoming   # when the change touches the Wyoming event codec
 go test -run '^$' -fuzz '^FuzzSplitter$' -fuzztime 30s -fuzzminimizetime 100x ./internal/wyoming    # when the change touches the Wyoming sentence splitter
-nix flake check                      # before a push: race tests, lint, gofmt, alejandra, Opus conformance, no fused multiply-adds in internal/fft (amd64 v3 and arm64), package version, gomod2nix sync, NixOS module eval, VM tests (with and without llama-swap, the Wyoming round trip, the Wyoming address test), TTS server config and GGUF pins, duration corpus, the Python server's tests and weights pin
+nix flake check                      # before a push: race tests, lint, gofmt, alejandra, Opus conformance, no fused multiply-adds in internal/fft (amd64 v3 and arm64), package version, gomod2nix sync, NixOS module eval, TTS server config and GGUF pins, duration corpus, the Python server's tests and weights pin
 nix build -L .#checks.x86_64-linux.qwen-tts-server-tests   # when the change touches python/ or nix/qwen-tts-server/
-nix build -L --no-link .#checks.x86_64-linux.module-eval .#checks.x86_64-linux.duration-corpus .#checks.x86_64-linux.module-model-pins .#checks.x86_64-linux.module-qwen-tts-config .#checks.x86_64-linux.module-vm .#checks.x86_64-linux.module-llama-swap-vm .#checks.x86_64-linux.module-wyoming-vm   # when the change touches nix/module.nix, nix/llama-swap.nix, nix/models.nix, nix/qwen-tts-config.nix, nix/tests/ or python/qwen_tts_server/config.py
+nix build -L --no-link .#checks.x86_64-linux.module-eval .#checks.x86_64-linux.duration-corpus .#checks.x86_64-linux.module-model-pins .#checks.x86_64-linux.module-qwen-tts-config   # when the change touches nix/module.nix, nix/llama-swap.nix, nix/models.nix, nix/qwen-tts-config.nix, nix/tests/ or python/qwen_tts_server/config.py
+nix build -L --no-link .#packages.x86_64-linux.module-vm .#packages.x86_64-linux.module-llama-swap-vm .#packages.x86_64-linux.module-wyoming-vm   # under the same condition, on x86_64 Linux with KVM: the VM tests (with and without llama-swap, the Wyoming round trip, the Wyoming address test)
 nix build .#qwen-tts-server.env .#qwen-tts-server.tokenizer-test   # when the change touches python/pyproject.toml, python/uv.lock, nix/qwen-tts-server/overrides.nix, python/tests/test_tokenizer.py or python/qwen_tts_server/engine.py
 ```
+
+A change to `nix/module.nix`, `nix/llama-swap.nix`, `nix/models.nix`,
+`nix/qwen-tts-config.nix`, `nix/tests/` or `python/qwen_tts_server/config.py`
+runs both `nix build` commands that name those paths: the four non-VM targets
+under `checks`, and the three VM tests under `packages`. The VM tests boot
+virtual machines, so they run on x86_64 Linux with KVM. A passing
+`nix flake check` does not cover them, because the flake lists them as packages
+and not as checks. On a machine without KVM, the VM tests have not run and the change
+is not done: say so in the closing summary, so that someone runs them on a
+machine with KVM before the push.
 
 Run the fuzz target that reaches the changed code: `FuzzNormaliseUpload` for
 upload decoding, `FuzzOpusPacket` for Opus packets, `FuzzStretcher` for WSOLA,
@@ -270,9 +283,10 @@ hole, or silently corrupts audio:
 ### Definition of Done
 
 A change is done when everything this Verification section requires of it has
-run and passed, review included. Four rules apply on top of that:
+run and passed, review included. Five rules apply on top of that:
 
-- `nix flake check` passes before a push, on Linux with KVM, because the flake defines no checks on Darwin and the VM checks boot virtual machines.
+- `nix flake check` passes before a push, on Linux, because the flake defines no checks on Darwin. It boots no virtual machine, so it needs no KVM.
+- A change to a path that the two module `nix build` commands under Verification name also passes the three VM tests before a push, on x86_64 Linux with KVM, because `nix flake check` does not run them.
 - A behaviour change carries a test that failed before the change and passes after it, so the test is known to detect the fault.
 - Each commit is SSH-signed with a single-line conventional subject, `type(scope): subject`, because the history is the changelog cocogitto reads.
 - No commit, comment, code or document carries AI attribution, because the owner publishes the work as his own.

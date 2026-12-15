@@ -442,8 +442,17 @@ The flake's development shell supplies the toolchain and the test tools.
 ```sh
 nix develop                    # an interactive shell
 nix develop -c go test ./...   # the Go tests; no GPU, model or llama-swap needed
-nix flake check                # every check that gates a push, VM tests included
+nix flake check                # routine Linux pre-push checks (no VM tests)
 nix build -L .#checks.x86_64-linux.qwen-tts-server-tests   # the Python tests; no GPU or torch needed
+```
+
+For changes to `nix/module.nix`, `nix/llama-swap.nix`, `nix/models.nix`,
+`nix/qwen-tts-config.nix`, `nix/tests/**`, or
+`python/qwen_tts_server/config.py`, also run the four non-VM module checks
+and the three VM tests on KVM-capable x86_64 Linux:
+
+```sh
+nix build -L --no-link .#checks.x86_64-linux.module-eval .#checks.x86_64-linux.duration-corpus .#checks.x86_64-linux.module-model-pins .#checks.x86_64-linux.module-qwen-tts-config .#packages.x86_64-linux.module-vm .#packages.x86_64-linux.module-llama-swap-vm .#packages.x86_64-linux.module-wyoming-vm
 ```
 
 The Go tests decode the service's own output with opus-tools and ffmpeg.
