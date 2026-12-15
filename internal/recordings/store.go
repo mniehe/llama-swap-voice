@@ -112,6 +112,9 @@ type Annotation struct {
 // RFC 3339 with nanoseconds, so recordings made in one second keep their
 // order.
 type metadata struct {
+	Version            int    `json:"version,omitempty"`
+	Generation         string `json:"revision,omitempty"`
+	revision           string
 	At                 time.Time `json:"at"`
 	DurationMs         int64     `json:"durationMs"`
 	Source             string    `json:"source"`
@@ -127,14 +130,16 @@ type metadata struct {
 // The annotation fields may be missing: files written before they existed
 // read as not flagged.
 type storedMetadata struct {
-	At                 *time.Time `json:"at"`
-	DurationMs         int64      `json:"durationMs"`
-	Source             string     `json:"source"`
-	Transcript         string     `json:"transcript"`
-	Keep               *bool      `json:"keep"`
-	TranscriptionError bool       `json:"transcriptionError"`
-	CorrectText        string     `json:"correctText"`
-	Profiles           []string   `json:"profiles"`
+	Version            json.RawMessage `json:"version"`
+	Generation         json.RawMessage `json:"revision"`
+	At                 *time.Time      `json:"at"`
+	DurationMs         int64           `json:"durationMs"`
+	Source             string          `json:"source"`
+	Transcript         string          `json:"transcript"`
+	Keep               *bool           `json:"keep"`
+	TranscriptionError bool            `json:"transcriptionError"`
+	CorrectText        string          `json:"correctText"`
+	Profiles           []string        `json:"profiles"`
 }
 
 // indexed is what the store remembers of a complete recording, everything
@@ -400,7 +405,11 @@ func (s *Store) saveAt(at time.Time, wav []byte, source, transcript string) erro
 		durationMs: int64(len(pcm)/pcmBytes) * time.Second.Milliseconds() / audio.RecordingRate,
 		source:     source,
 	}
-	meta, err := json.Marshal(metadata{At: at, DurationMs: rec.durationMs, Source: source, Transcript: transcript, Profiles: []string{}})
+	initial := metadata{At: at, DurationMs: rec.durationMs, Source: source, Transcript: transcript, Profiles: []string{}}
+	if generationErr := newGeneration(&initial); generationErr != nil {
+		return generationErr
+	}
+	meta, err := json.Marshal(initial)
 	if err != nil {
 		return fmt.Errorf("encode recording metadata: %w", err)
 	}
@@ -844,9 +853,16 @@ func (s *Store) indexedMetadata(id string) (*indexed, metadata, error) {
 // would pass its cap. The caller holds mu.
 func (s *Store) rewrite(rec *indexed, meta *metadata) error {
 	meta.Profiles = s.known(meta.Profiles)
+	if err := newGeneration(meta); err != nil {
+		return err
+	}
 	data, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("encode recording metadata: %w", err)
+	}
+
+	if len(data) > maxMetadataBytes {
+		return fmt.Errorf("%w: recording metadata exceeds %d bytes", ErrInvalid, maxMetadataBytes)
 	}
 
 	if err := s.checkGrowth(rec.jsonBytes, int64(len(data))); err != nil {
@@ -1001,7 +1017,7 @@ func (s *Store) unlink(name string, size int64) error {
 // readMetadata reads the metadata of id through maxMetadataBytes. A file
 // that cannot be read once open, is too long, does not decode, or lacks a
 // boolean keep or a time is errUnusable; one that cannot be opened is not. A
-// file flagged with a transcription error reads as kept.
+// legacy file flagged with a transcription error reads as kept.
 func (s *Store) readMetadata(id string) (metadata, error) {
 	file, err := os.Open(filepath.Join(s.dir, id+jsonSuffix))
 	if err != nil {
@@ -1027,14 +1043,19 @@ func (s *Store) readMetadata(id string) (metadata, error) {
 		return metadata{}, fmt.Errorf("%w: %s has no boolean keep or no time", errUnusable, id)
 	}
 
+	version, generation, versionErr := decodeVersion(stored.Version, stored.Generation, data)
+	if versionErr != nil {
+		return metadata{}, fmt.Errorf("%w: %s: %w", errUnusable, id, versionErr)
+	}
+	revision := metadataRevision(id, version, generation, data)
 	return metadata{
+		Version: version, Generation: generation, revision: revision,
 		At:         *stored.At,
 		DurationMs: stored.DurationMs,
 		Source:     stored.Source,
 		Transcript: stored.Transcript,
-		// A flagged recording is a test case and stays kept, whatever the
-		// file says, so neither expiry nor eviction can delete it.
-		Keep:               *stored.Keep || stored.TranscriptionError,
+		// Legacy flagged recordings remain protected until explicitly released.
+		Keep:               *stored.Keep || (version == 0 && stored.TranscriptionError),
 		TranscriptionError: stored.TranscriptionError,
 		CorrectText:        stored.CorrectText,
 		Profiles:           stored.Profiles,

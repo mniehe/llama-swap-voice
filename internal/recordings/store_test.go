@@ -111,12 +111,24 @@ func readMetadata(t *testing.T, path string) fileFields {
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	var meta fileFields
+	var envelope struct {
+		fileFields
+		Version    json.RawMessage `json:"version"`
+		Generation json.RawMessage `json:"revision"`
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	require.NoError(t, decoder.Decode(&meta))
+	require.NoError(t, decoder.Decode(&envelope))
+	if envelope.Version == nil {
+		require.Nil(t, envelope.Generation)
+	} else {
+		require.JSONEq(t, `1`, string(envelope.Version))
+		var generation string
+		require.NoError(t, json.Unmarshal(envelope.Generation, &generation))
+		require.Regexp(t, `^[0-9a-f]{64}$`, generation)
+	}
 
-	return meta
+	return envelope.fileFields
 }
 
 func ids(t *testing.T, store *Store) []string {
