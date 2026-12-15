@@ -82,6 +82,7 @@ the list above needs confirmation even when it is only a file edit.
   /openai         # OpenAI HTTP entrypoint: handlers, request bounds, response encoding, panic recovery, request log, JSON errors
   /pipeline       # Transport-neutral steps every entrypoint calls: admission pools, request bounds (input characters, upload size, decoded duration), request deadline, the TTS queue, shutdown admission, upload decoding, upstream calls, time-stretch, typed errors
   /wyoming        # Wyoming TCP entrypoint: bounded event codec, connection state machine, deadlines, describe, ping, transcription, single-event and streamed synthesis, the sentence splitter, Shutdown
+  /recordings     # Recordings store, when enabled: each successful transcription as Ogg Opus beside JSON metadata, speaker profiles, the save queue, expiry after seven days unless kept, the size cap; internal/openai/recordings.go serves its pages
   /upstream       # llama-swap client: TTS backends (llamacpp, qwentts), transcription, one retry, no redirects
   /voices         # Finds and checks voice clips at startup; the llamacpp backend reopens the clip on each request
 /nix                    # packages.nix (the build), checks.nix (what nix flake check runs), devshells.nix (nix develop), module.nix (nixosModules.default), llama-swap.nix (the module's llama-swap entries and unit changes), models.nix (pinned GGUFs), qwen-tts-config.nix (the TTS server's generated config)
@@ -258,6 +259,7 @@ hole, or silently corrupts audio:
 - `internal/openai/**`: request bounds, response commitment, panic recovery
 - `internal/wyoming/**`: parses untrusted frames, connection bounds (count, idle, read and write deadlines), request cleanup, synthesis and streams with their TTS slots
 - `internal/pipeline/**`: the admission pools, the request bounds (input characters, upload size, decoded duration), the TTS queue, the request deadline, shutdown admission
+- `internal/recordings/**`: holds people's voice audio, deletes it by expiry and by the size cap, and writes the metadata format that later versions must read
 - `cmd/llama-swap-voice/**`: limit validation, connection deadlines, the three-step shutdown
 - `go.mod`, `go.sum`, `.golangci.yaml` and `.claude/review/review.yaml`, which holds shell commands that review prep runs
 - `flake.nix`, `flake.lock`, `gomod2nix.toml` and `nix/**`: the toolchain, the build and the checks that gate a push

@@ -65,6 +65,23 @@ wrong dot product there does not crash; it silently corrupts audio.
 - Operator files, `internal/voices/voices.go`: `Discover` follows symlinks by
   design, keeps regular files only and checks `maxVoiceBytes` at startup;
   `attachFile` in `upstream.go` reads the clip again per request.
+- Browsers, through `internal/openai/recordings.go`, only with
+  `recordings.enable`: the `/recordings` routes serve stored voice audio and
+  transcripts. `allowedHost` answers 403 unless `r.Host` is a loopback
+  name, the listen host or an `AllowedHosts` entry, and reads no forwarded
+  header. POST routes sit under `protect`: `allowedHost`,
+  `http.NewCrossOriginProtection`, then `formOnly`; there is no CSRF token,
+  so a POST route outside `protect` is a finding. Forms are bounded by
+  `maxKeepFormBytes`, `maxProfileFormBytes` and `maxRecordingFormBytes`
+  through `http.MaxBytesReader`, the corrected text by
+  `MaxCorrectTextBytes`, profiles by `MaxProfiles` and
+  `MaxProfileNameBytes`. An id from the URL reaches a file path only after
+  `recordings.ValidID`. Pages render through `html/template`; a
+  `template.HTML`, `template.JS` or `template.URL` is a finding.
+- Stored files, `internal/recordings`: the directory is `dirMode` (0o700).
+  Metadata is read through `maxMetadataBytes` and `profiles.json` through
+  `maxProfilesBytes`; `maxQueuedBytes` bounds the save queue and
+  `maxStoreBytes` the store.
 - Connection deadlines: `bounded` (`controlRequestTimeout`), `limited`, and
   `readHeaderTimeout` in `cmd/llama-swap-voice/main.go`.
 - Build: `go.mod` and `go.sum` (a dependency change needs confirmation; the

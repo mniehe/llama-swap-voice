@@ -17,7 +17,7 @@ termination owner.
 
 ## Project shape
 
-Go only. Intended outcomes, from the code and `docs/api.md`:
+Go only; the Python server is outside this section. Intended outcomes, from the code and `docs/api.md`:
 
 - Before the response is committed (`committed`) a failure is a JSON error
   through `writeError` (`internal/openai/respond.go`); the readiness
@@ -45,6 +45,15 @@ Go only. Intended outcomes, from the code and `docs/api.md`:
 - `upstream.Synthesize` retries once, only when `retryable` (transport error
   or 502 with the context alive), sending a body built once. `Transcribe`
   does not retry.
+- `internal/recordings` exports `ErrNotFound`, `ErrInvalid`,
+  `ErrFlaggedKept`, `ErrDuplicateName` and `ErrFull`; `recordingFailure` in
+  `internal/openai/recordings.go` maps them to 404, 400, 409, 409 and 507,
+  and logs anything else and answers 500 "could not read the recording".
+  Saving is best-effort by design, because a transcription must not fail
+  for the store: `Record` drops when the queue is full, and `saveItem`,
+  `collect`, `drain` and `dropQueued` log and continue. `makeRoom`, `sweep`
+  and `Collect` log a failed delete and return the errors joined. At
+  `Open`, a `Collect` error or an unreadable `profiles.json` fails startup.
 - Named best-effort steps: `closeSpeech`, `closeReply`, `logWriteFailure`,
   `removeUploads`, `setDeadlines`.
 - Termination owners: the deadline `limited` passes to `pipeline.Admit`,
