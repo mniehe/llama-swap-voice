@@ -22,6 +22,28 @@ func reviewToken(t *testing.T, store *recordings.Store, id string) string {
 	return snap.Revision
 }
 
+func TestReviewEdit_RejectsWhitespaceOnlyCorrections(t *testing.T) {
+	for _, kind := range []string{"correct", "speaker"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			id := plantRecordings(t, dir, 1)[0]
+			h, store := newRecordingHarnessIn(t, dir, recordedText)
+			person := addProfile(t, store, "Anna")
+			before, err := store.Snapshot(id)
+			require.NoError(t, err)
+			action := "action=correct&correctText=+%09%E3%80%80"
+			if kind == "speaker" {
+				action = "action=add-speaker&verdict=correct&profile=" + person.ID + "&correctText=+%0D%0A"
+			}
+			resp := postRecordingForm(t, h, recordingsPath+"/"+id, action+"&revision="+before.Revision)
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			after, readErr := store.Snapshot(id)
+			require.NoError(t, readErr)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
 func TestReviewKeep_RejectsOtherIntent(t *testing.T) {
 	dir := t.TempDir()
 	id := plantRecordings(t, dir, 1)[0]

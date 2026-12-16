@@ -3,6 +3,7 @@ package openai
 import (
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/mniehe/llama-swap-voice/internal/recordings"
 )
@@ -50,6 +51,9 @@ func reviewEditOf(form url.Values) (recordings.Edit, error) {
 		edit.RemoveSpeakers = []string{form.Get("profile")}
 	default:
 		return edit, fmt.Errorf("invalid action")
+	}
+	if edit.Verdict == recordings.Correct && strings.TrimSpace(edit.CorrectText) == "" {
+		return recordings.Edit{}, fmt.Errorf("correction must contain non-whitespace text")
 	}
 	// Refuse unrelated fields rather than silently discarding another intent.
 	for key := range form {
