@@ -84,7 +84,7 @@ var (
 // Recording describes one saved transcription. List fills Transcript with
 // at most maxPreviewBytes of it, marked with an ellipsis when cut.
 type Recording struct {
-	ID                 string
+	ID string
 	// Revision identifies the metadata state read for this recording.
 	Revision           string
 	At                 time.Time

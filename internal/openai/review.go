@@ -32,9 +32,9 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 		id = ids[0]
 	}
 	if !selected {
-		list, _, err := s.recordings.List("", 1)
-		if err != nil {
-			s.log.Error("could not list recordings", slog.String("request_id", record(r).id), slog.Any("error", err))
+		list, _, listErr := s.recordings.List("", 1)
+		if listErr != nil {
+			s.log.Error("could not list recordings", slog.String("request_id", record(r).id), slog.Any("error", listErr))
 			s.writeError(w, http.StatusInternalServerError, errors.New("could not list recordings"))
 			return
 		}
