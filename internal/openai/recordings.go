@@ -537,6 +537,11 @@ func (s *Server) handleProfileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	confirm, err := singleField(r.PostForm, "confirm")
+	if err != nil || confirm != "true" || len(r.PostForm) != 1 {
+		s.writeError(w, http.StatusBadRequest, errors.New("confirm profile deletion"))
+		return
+	}
 	if err := s.recordings.DeleteProfile(r.PathValue(profileIDKey)); err != nil {
 		s.recordingFailure(w, r, err)
 		return
