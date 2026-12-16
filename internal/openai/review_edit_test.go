@@ -27,7 +27,10 @@ func TestReviewEdit_EmptyOriginalNeedsExplicitNonSpeech(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, recordings.Unverified, initial.Recording.Validation)
 	assert.False(t, initial.Recording.NonSpeech)
+	page := fetchRecordingPage(t, h, id)
+	assert.NotContains(t, page, "Accept original</button>", "empty originals need deliberate non-speech")
 	path := recordingsPath + "/" + id
+	assert.Equal(t, http.StatusBadRequest, postRecordingForm(t, h, path, "action=accept&revision="+initial.Revision).StatusCode)
 	assert.Equal(t, http.StatusBadRequest, postRecordingForm(t, h, path, "action=correct&correctText=&revision="+initial.Revision).StatusCode)
 	assert.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, path, "action=mark-nonspeech&confirm=true&revision="+initial.Revision).StatusCode)
 	got, err := store.Snapshot(id)

@@ -49,7 +49,9 @@ templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
       <p class="muted">Temporary</p>
      }
      <div class="choices">
-      <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><button name="action" value="accept">Accept original</button></form>
+      if row.Transcript != "" {
+       <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><button name="action" value="accept">Accept original</button></form>
+      }
       <details><summary>Correct transcript</summary><form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><label>Correct transcript<textarea name="correctText" rows="4">{ "\n" + row.EditText }</textarea></label><button name="action" value="correct">Save correction</button></form></details>
       if row.Keep {
        <details><summary>Release</summary><p>Annotations remain, but the recording may expire seven days after capture or be removed under storage pressure. Older recordings may disappear at the next cleanup.</p><form method="post" action={ templ.SafeURL("/recordings/" + row.ID + "/keep") }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="keep" value="false"/><button>Confirm release</button></form></details>
@@ -71,7 +73,11 @@ templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
         <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/>{ person.Name } <button name="action" value="remove-speaker">Remove</button></form>
        } else if !row.NonSpeech {
         if row.Validation == 0 {
-         <details><summary>Assign { person.Name }</summary><p>Validate the transcript before assigning this speaker.</p><form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><input type="hidden" name="verdict" value="accept"/><button name="action" value="add-speaker">Accept original and assign</button></form><form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><input type="hidden" name="verdict" value="correct"/><label>Correct transcript<textarea name="correctText" rows="4">{ "\n" + row.Transcript }</textarea></label><button name="action" value="add-speaker">Correct and assign</button></form></details>
+         <details><summary>Assign { person.Name }</summary><p>Validate the transcript before assigning this speaker.</p>
+         if row.Transcript != "" {
+          <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><input type="hidden" name="verdict" value="accept"/><button name="action" value="add-speaker">Accept original and assign</button></form>
+         }
+         <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><input type="hidden" name="verdict" value="correct"/><label>Correct transcript<textarea name="correctText" rows="4">{ "\n" + row.Transcript }</textarea></label><button name="action" value="add-speaker">Correct and assign</button></form></details>
         } else {
          <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><button name="action" value="add-speaker">Assign { person.Name }</button></form>
         }
