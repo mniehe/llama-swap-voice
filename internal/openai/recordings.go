@@ -111,7 +111,12 @@ type recordingRow struct {
 	Keep               bool
 	TranscriptionError bool
 	// Speakers holds the names of the recording's profiles, joined.
-	Speakers string
+	Speakers    string
+	CorrectText string
+	EditText    string
+	Validation  recordings.Validation
+	NonSpeech   bool
+	Profiles    []profileChoice
 }
 
 // recordingView is what the page of one recording renders: its row, with
@@ -304,18 +309,18 @@ func (s *Server) writePage(w http.ResponseWriter, page *template.Template, view 
 // handleRecording shows one recording with its whole transcript and the
 // form that edits it.
 func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
-	rec, err := s.recordings.Recording(r.PathValue(recordingIDKey))
+	id := r.PathValue(recordingIDKey)
+	snap, err := s.recordings.Snapshot(id)
 	if err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
-
-	view := recordingView{
-		recordingRow: newRecordingRow(&rec),
-		CorrectText:  rec.CorrectText,
-		Profiles:     profileChoices(s.recordings.Profiles(), rec.Profiles),
+	older, newer, err := s.recordings.Neighbours(id)
+	if err != nil {
+		s.recordingFailure(w, r, err)
+		return
 	}
-	s.writePage(w, recordingPage, &view)
+	s.renderReview(w, r, &snap.Recording, nil, older, newer)
 }
 
 // profileChoices offers every profile, ticking those in assigned. It matches
@@ -455,6 +460,10 @@ func pageCursor(r *http.Request) (string, error) {
 }
 
 func newRecordingRow(rec *recordings.Recording) recordingRow {
+	editText := rec.Transcript
+	if rec.TranscriptionError {
+		editText = rec.CorrectText
+	}
 	return recordingRow{
 		ID:                 rec.ID,
 		Revision:           rec.Revision,
@@ -466,6 +475,10 @@ func newRecordingRow(rec *recordings.Recording) recordingRow {
 		Keep:               rec.Keep,
 		TranscriptionError: rec.TranscriptionError,
 		Speakers:           speakerNames(rec.Profiles),
+		CorrectText:        rec.CorrectText,
+		EditText:           editText,
+		Validation:         rec.Validation,
+		NonSpeech:          rec.NonSpeech,
 	}
 }
 

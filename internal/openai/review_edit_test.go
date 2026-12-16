@@ -9,6 +9,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReviewEditor_SharedByDetailAndReview(t *testing.T) {
+	dir := t.TempDir()
+	ids := plantRecordings(t, dir, 1)
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	snap, err := store.Snapshot(ids[0])
+	require.NoError(t, err)
+	for _, path := range []string{recordingsPath + "/" + ids[0], recordingsPath + "/review?id=" + ids[0]} {
+		resp := h.get(path)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		page := string(readBody(t, resp))
+		assert.Contains(t, page, `name="revision" value="`+snap.Revision+`"`)
+		assert.Contains(t, page, `name="action" value="accept"`)
+		assert.Contains(t, page, "Correct transcript")
+	}
+}
+
 func TestReviewEdit_RequiresRevisionAndAcceptsExplicitVerdict(t *testing.T) {
 	dir := t.TempDir()
 	ids := plantRecordings(t, dir, 1)

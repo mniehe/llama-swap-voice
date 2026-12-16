@@ -49,8 +49,8 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 		s.serveReview(w, r, nil, err)
 		return
 	}
-	rec, readErr := s.recordings.Recording(id)
-	s.renderReview(w, r, &rec, readErr, older, newer)
+	snap, readErr := s.recordings.Snapshot(id)
+	s.renderReview(w, r, &snap.Recording, readErr, older, newer)
 }
 
 // serveReview writes the response to a full recording read.
@@ -67,6 +67,7 @@ func (s *Server) renderReview(w http.ResponseWriter, r *http.Request, rec *recor
 	}
 	if rec != nil && readErr == nil {
 		value := newRecordingRow(rec)
+		value.Profiles = profileChoices(s.recordings.Profiles(), rec.Profiles)
 		row = &value
 	}
 	var rendered bytes.Buffer
