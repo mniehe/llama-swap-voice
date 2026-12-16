@@ -410,6 +410,9 @@ refuses.
 | [Recordings](docs/recordings.md) | Keeping transcription recordings: how they are saved, their files and metadata format, reviews and speaker profiles, retention and the size cap, cleanup, upgrades and rollback |
 | [The Qwen TTS server](docs/qwen-tts-server.md) | The Python server of the `qwentts` backend: startup and exit, behaviour under llama-swap, the configuration file, endpoints and errors |
 
+The [recording curation glossary](GLOSSARY.md) describes the intended design,
+including features not yet available in the service.
+
 ## Running without Nix
 
 The service is one Go binary. To build it you need Go 1.27.1 or later, cgo,
