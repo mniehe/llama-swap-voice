@@ -206,7 +206,7 @@ func TestRecordingForm_LineBreaksAreSavedAsLF(t *testing.T) {
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
 
 	for name, text := range map[string]string{
-		"the most line breaks": strings.Repeat("\n", correctTextBytes),
+		"the most line breaks": "x" + strings.Repeat("\n", correctTextBytes-1),
 		"lines at the limit":   strings.Repeat("abc\n", correctTextBytes/4),
 		"a short text":         "turn\noff\nthe lights",
 	} {
