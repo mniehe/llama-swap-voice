@@ -405,9 +405,13 @@ refuses.
 
 | Page | Contents |
 |---|---|
-| [Module options](docs/options.md) | Every option, the Wyoming options included; keeping transcription recordings; what the module refuses and what it adds to llama-swap; when the models unload; concurrency; the sandbox and the GPU; the environment variables |
+| [Module options](docs/options.md) | Every option, the Wyoming and recordings options included; what the module refuses and what it adds to llama-swap; when the models unload; concurrency; the sandbox and the GPU; the environment variables |
 | [The HTTP API](docs/api.md) | Endpoints, audio formats, errors and status codes, limits and shutdown; the recordings page; the Wyoming listener's events, limits and errors |
+| [Recordings](docs/recordings.md) | Keeping transcription recordings: how they are saved, their files and metadata format, reviews and speaker profiles, retention and the size cap, cleanup, upgrades and rollback |
 | [The Qwen TTS server](docs/qwen-tts-server.md) | The Python server of the `qwentts` backend: startup and exit, behaviour under llama-swap, the configuration file, endpoints and errors |
+
+The [recording curation glossary](GLOSSARY.md) describes the intended design,
+including features not yet available in the service.
 
 ## Running without Nix
 

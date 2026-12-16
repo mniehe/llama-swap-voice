@@ -3,7 +3,8 @@
 This page describes the HTTP API of the service: endpoints, audio formats,
 errors, limits and shutdown. The API follows OpenAI's audio API. The last
 section describes the optional [Wyoming](#wyoming) listener. Related pages:
-[module options](options.md) and [the Qwen TTS server](qwen-tts-server.md).
+[module options](options.md), [recordings](recordings.md) and
+[the Qwen TTS server](qwen-tts-server.md).
 
 Option names on this page, such as `request.timeout`, are options of the
 NixOS module. [Environment variables](options.md#environment-variables)
@@ -91,12 +92,12 @@ this itself when it sees the 400.
 
 ## Recordings
 
-With `recordings.enable` on, the service keeps the audio and transcript of
-every successful transcription. [Recordings](options.md#recordings) in the
-module options describes what it stores, where, and for how long. Without
-the option, these paths answer 404 like any unknown path. They have no
-authentication; the recordings hold household speech, so limit who can reach
-the port.
+When you [enable recordings](options.md#recordings), the service saves the
+audio and transcript after a successful transcription. See [recording
+storage and retention](recordings.md) for what it stores, where and for how
+long. With recordings disabled, these paths answer 404 like any unknown
+path. They have no authentication; the recordings hold household speech,
+so limit who can reach the port.
 
 The recordings paths answer only a request whose `Host` header names an allowed
 host: `127.0.0.1`, `[::1]` or `localhost` on any port, the listen address
@@ -227,7 +228,8 @@ warning, and still returns the transcript. An edit never displaces a
 recording: a review, a keep change, a new profile or a rename that makes its
 file larger is refused with a 507 when the store would then pass 1 GiB. An
 edit that does not make its file larger, and deleting a profile, are always
-allowed.
+allowed. [Retention and the size cap](recordings.md#retention-and-the-size-cap)
+gives the details.
 
 The service saves a recording in the background after it has returned the
 transcript, one at a time in the order they arrived. A recording is dated
@@ -235,7 +237,8 @@ when its transcription finished, not when it is saved. Up to 64 MiB may wait
 to be saved, counting each recording's audio, its transcript and 512 bytes
 more. A recording that would pass that is dropped with a warning that names
 the request. See [shutdown](#shutdown) for what happens to waiting recordings
-when the service stops.
+when the service stops, and [Recordings](recordings.md#the-files-of-a-recording)
+for the files each recording leaves on disk.
 
 ## Errors
 
