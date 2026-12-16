@@ -1,15 +1,11 @@
 # Recordings
 
-With `recordings.enable` on, the service keeps the audio and transcript of
-every successful transcription, so that you can listen to them and review
-the transcripts. This page describes how the service saves a recording, the
-files it writes, reviews and speaker profiles, how long it keeps the files,
-and what upgrades and rollbacks do to them.
+When you [enable recordings](options.md#recordings), the service saves
+audio and transcripts in `<stateDir>/recordings` by default. Without the
+NixOS module, set `RECORDINGS_DIR` to the directory you want to use.
 
-Related pages: [Recordings](options.md#recordings) in the module options
-turns the feature on and limits who can reach it, and
-[Recordings](api.md#recordings) in the HTTP API describes the pages, the
-forms and their status codes.
+The [recordings page](api.md#recordings) lets you listen to the audio,
+review the transcript and assign speakers.
 
 ## How a recording is saved
 
@@ -158,10 +154,10 @@ starting.
 
 ### Upgrading
 
-An older file, with `version` 1 or with neither field, is read without
-rewriting it; its next metadata write, of any kind, writes the current
-format. Unsupported or malformed versions are left on disk rather than read
-as older files.
+The service reads version 1 files and legacy files without `version` or
+`revision` in place. It upgrades each file to version 2 on the next
+successful metadata write. It leaves files with unsupported or malformed
+versions on disk rather than treating them as legacy files.
 
 Older files have no `validation`: a flagged file reads as `corrected` and
 any other as `unverified`. A `.json` written before the review fields

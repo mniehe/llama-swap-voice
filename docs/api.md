@@ -92,13 +92,12 @@ this itself when it sees the 400.
 
 ## Recordings
 
-With `recordings.enable` on, the service keeps the audio and transcript of
-every successful transcription. [Recordings](recordings.md) describes what
-it stores, where, and for how long, and [Recordings](options.md#recordings)
-in the module options turns it on. Without the option, these paths answer
-404 like any unknown path. They have no
-authentication; the recordings hold household speech, so limit who can reach
-the port.
+When you [enable recordings](options.md#recordings), the service saves the
+audio and transcript after a successful transcription. See [recording
+storage and retention](recordings.md) for what it stores, where and for how
+long. With recordings disabled, these paths answer 404 like any unknown
+path. They have no authentication; the recordings hold household speech,
+so limit who can reach the port.
 
 The recordings paths answer only a request whose `Host` header names an allowed
 host: `127.0.0.1`, `[::1]` or `localhost` on any port, the listen address

@@ -244,11 +244,10 @@ cleanup, upgrades and rollback.
 | `recordings.enable` | boolean | `false` | Keeps the audio and transcript of every successful transcription, from the HTTP API and from the Wyoming listener, in `<stateDir>/recordings`. Serves the [recordings page](api.md#recordings) at `/recordings` on the HTTP port. |
 | `recordings.allowedHosts` | list of strings | `[]` | Hosts that the recordings page answers besides `127.0.0.1`, `[::1]`, `localhost` and `host`. An entry without a port, such as `voice.example.org`, matches that host on every port; `voice.example.org:8443` matches that port only. An entry may not hold a comma, a slash or a space. |
 
-**Turning this on stores household speech.** A recording that is not kept
-is deleted within an hour of turning 7 days old, or earlier when the 1 GiB
-cap on all recordings needs room for a new one. A recording
-that you mark kept on the page stays until you release it, and the page
-keeps every recording flagged with a transcription error.
+**Turning this on stores household speech.** The service removes temporary
+recordings older than 7 days at startup and every hour. It may remove them
+sooner to make room under the 1 GiB cap. Kept recordings stay until you
+release them. Flagging a transcription error on the page keeps the recording.
 [Retention and the size cap](recordings.md#retention-and-the-size-cap)
 gives the details. The page has no authentication: anyone who can reach the
 HTTP port can listen to every recording, change its keep mark and its
