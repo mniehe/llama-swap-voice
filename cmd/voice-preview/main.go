@@ -117,7 +117,30 @@ func run() error {
 	handler := previewHandler(openai.New(pipe, log, openai.WithRecordings(store, nil)).Handler(), hex.EncodeToString(version[:]))
 	listener, err := net.Listen("tcp", listenAddress)
 	if err != nil {
-		return fmt.Errorf("listen on loopback: %w", err)
+		listenErr := fmt.Errorf("listen on loopback: %w", err)
+		if _, statErr := os.Lstat(filepath.Join(root, "ready")); errors.Is(statErr, os.ErrNotExist) {
+			failedPath := filepath.Join(root, "failed.tmp")
+			failed, createErr := os.OpenFile(failedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if createErr != nil {
+				return errors.Join(listenErr, fmt.Errorf("record startup failure: %w", createErr))
+			}
+			_, writeErr := failed.WriteString(listenErr.Error())
+			if markerErr := errors.Join(writeErr, failed.Close()); markerErr != nil {
+				return errors.Join(listenErr, fmt.Errorf("write startup failure: %w", markerErr))
+			}
+			if renameErr := os.Rename(failedPath, filepath.Join(root, "failed")); renameErr != nil {
+				return errors.Join(listenErr, fmt.Errorf("publish startup failure: %w", renameErr))
+			}
+		}
+		return listenErr
+	}
+	ready, err := os.OpenFile(filepath.Join(root, "ready"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		if closeErr := ready.Close(); closeErr != nil {
+			return fmt.Errorf("close readiness marker: %w", closeErr)
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("write readiness marker: %w", err)
 	}
 	fmt.Printf("Review: http://%s/recordings/review\nLibrary: http://%s/recordings\n", listenAddress, listenAddress)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
