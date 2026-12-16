@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 
 	"github.com/mniehe/llama-swap-voice/internal/recordings"
@@ -16,9 +17,21 @@ import (
 var reviewAssets embed.FS
 
 func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	id := query.Get("id")
-	if !query.Has("id") {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, fmt.Errorf("invalid query: %w", err))
+		return
+	}
+	ids, selected := query[recordingIDKey]
+	if selected && (len(ids) != 1 || !recordings.ValidID(ids[0])) {
+		s.writeError(w, http.StatusBadRequest, errors.New("id must be one recording id"))
+		return
+	}
+	id := ""
+	if selected {
+		id = ids[0]
+	}
+	if !selected {
 		list, _, err := s.recordings.List("", 1)
 		if err != nil {
 			s.log.Error("could not list recordings", slog.String("request_id", record(r).id), slog.Any("error", err))

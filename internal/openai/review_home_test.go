@@ -15,6 +15,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReviewHome_RejectsAmbiguousSelection(t *testing.T) {
+	h, store, _ := newRecordingHarness(t, recordedText)
+	require.Equal(t, http.StatusOK, h.transcribe(nil, []byte(streamedWAV)).StatusCode)
+	id := onlyRecording(t, store).ID
+	for _, query := range []string{"?id=", "?id=invalid", "?id=" + id + "&id=" + id, "?id=" + id + "%ZZ"} {
+		resp := h.get("/recordings/review" + query)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "%s", query)
+	}
+}
+
 func TestReviewHome_Empty_ShowsNavigation(t *testing.T) {
 	h, _, _ := newRecordingHarness(t, recordedText)
 	resp := h.get("/recordings/review")
