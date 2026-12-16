@@ -22,6 +22,32 @@ func reviewToken(t *testing.T, store *recordings.Store, id string) string {
 	return snap.Revision
 }
 
+func TestReviewEditor_ShowsValidationWithoutProfiles(t *testing.T) {
+	dir := t.TempDir()
+	id := plantRecordings(t, dir, 1)[0]
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	path := recordingsPath + "/" + id
+	check := func(want string) {
+		t.Helper()
+		for _, target := range []string{path, recordingsPath + "/review?id=" + id} {
+			resp := h.get(target)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Contains(t, string(readBody(t, resp)), "Validation: "+want, target)
+		}
+	}
+	check("unverified")
+	for _, step := range []struct{ action, want string }{
+		{"action=accept", "accepted"},
+		{"action=correct&correctText=corrected", "corrected"},
+		{"action=mark-nonspeech&confirm=true", "corrected"},
+		{"action=clear-nonspeech", "unverified"},
+	} {
+		resp := postRecordingForm(t, h, path, step.action+"&revision="+reviewToken(t, store, id))
+		require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+		check(step.want)
+	}
+}
+
 func TestReviewEdit_RejectsWhitespaceOnlyCorrections(t *testing.T) {
 	for _, kind := range []string{"correct", "speaker"} {
 		t.Run(kind, func(t *testing.T) {

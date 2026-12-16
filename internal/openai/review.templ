@@ -1,5 +1,7 @@
 package openai
 
+import "github.com/mniehe/llama-swap-voice/internal/recordings"
+
 templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
  <!DOCTYPE html>
  <html lang="en">
@@ -42,6 +44,13 @@ templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
      }
      if row.TranscriptionError {
       <details><summary>Original transcript</summary><p class="quote">{ row.Transcript }</p></details>
+     }
+     if row.Validation == recordings.Accepted {
+      <p class="muted">Validation: accepted</p>
+     } else if row.Validation == recordings.Corrected {
+      <p class="muted">Validation: corrected</p>
+     } else {
+      <p class="muted">Validation: unverified</p>
      }
      if row.Keep {
       <p class="muted">Kept</p>
