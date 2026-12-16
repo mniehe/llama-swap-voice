@@ -33,9 +33,7 @@ tr.flagged { background: #fbeeee; }
 <td class="transcript">{{if .TranscriptionError}}<span class="flag">Transcription error</span><br>{{end}}{{.Transcript}}</td>
 <td><audio controls preload="none" src="/recordings/{{.ID}}/audio"></audio></td>
 <td>
-{{if .TranscriptionError}}Kept as a test case{{else}}<form method="post" action="/recordings/{{.ID}}/keep">
-{{if .Keep}}<input type="hidden" name="keep" value="false"><button type="submit">Kept: release</button>{{else}}<input type="hidden" name="keep" value="true"><button type="submit">Keep</button>{{end}}
-</form>{{end}}
+{{if .Keep}}<details><summary>Release</summary><p>Release preserves annotations, but this recording can expire {{retentionDays}} days after capture or be removed under storage pressure. Older recordings may disappear at the next cleanup.</p><form method="post" action="/recordings/{{.ID}}/keep"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="keep" value="false"><button type="submit">Confirm release</button></form></details>{{else}}<form method="post" action="/recordings/{{.ID}}/keep"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="keep" value="true"><button type="submit">Keep</button></form>{{end}}
 </td>
 </tr>
 {{end}}

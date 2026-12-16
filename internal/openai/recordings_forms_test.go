@@ -68,6 +68,21 @@ func formPosts(recordingID, profileID string) map[string]formPost {
 	}
 }
 
+func TestRecordingKeep_RequiresObservedRevision(t *testing.T) {
+	dir := t.TempDir()
+	ids := plantRecordings(t, dir, 1)
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	before, err := store.Snapshot(ids[0])
+	require.NoError(t, err)
+	path := recordingsPath + "/" + ids[0] + "/keep"
+	assert.Equal(t, http.StatusConflict, postRecordingForm(t, h, path, "keep=true").StatusCode)
+	assert.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, path, "keep=true&revision="+url.QueryEscape(before.Revision)).StatusCode)
+	assert.Equal(t, http.StatusConflict, postRecordingForm(t, h, path, "keep=false&revision="+url.QueryEscape(before.Revision)).StatusCode)
+	current, err := store.Snapshot(ids[0])
+	require.NoError(t, err)
+	assert.True(t, current.Recording.Keep)
+}
+
 func TestRecordingPosts_AnythingButAFormIsUnsupported(t *testing.T) {
 	dir := t.TempDir()
 	ids := plantRecordings(t, dir, 1)

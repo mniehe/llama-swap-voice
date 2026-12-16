@@ -102,6 +102,7 @@ var (
 // recordingRow is one recording as the page shows it.
 type recordingRow struct {
 	ID                 string
+	Revision           string
 	At                 string
 	Shown              string
 	Length             string
@@ -444,6 +445,7 @@ func pageCursor(r *http.Request) (string, error) {
 func newRecordingRow(rec *recordings.Recording) recordingRow {
 	return recordingRow{
 		ID:                 rec.ID,
+		Revision:           rec.Revision,
 		At:                 rec.At.UTC().Format(time.RFC3339),
 		Shown:              rec.At.UTC().Format(shownTime),
 		Length:             fmt.Sprintf("%.1f s", rec.Duration.Seconds()),
@@ -665,7 +667,17 @@ func (s *Server) handleRecordingKeep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.recordings.SetKeep(id, keep); err != nil {
+	revision, err := singleField(r.PostForm, "revision")
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	// A non-empty impossible token lets the store check whether the target
+	// exists before reporting a missing revision as a conflict.
+	if revision == "" {
+		revision = "missing"
+	}
+	if err := s.recordings.SetKeepIfRevision(id, revision, keep); err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
@@ -685,7 +697,7 @@ func (s *Server) recordingFailure(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, recordings.ErrInvalid):
 		s.writeError(w, http.StatusBadRequest, err)
 		return
-	case errors.Is(err, recordings.ErrFlaggedKept), errors.Is(err, recordings.ErrDuplicateName):
+	case errors.Is(err, recordings.ErrFlaggedKept), errors.Is(err, recordings.ErrDuplicateName), errors.Is(err, recordings.ErrConflict):
 		s.writeError(w, http.StatusConflict, err)
 		return
 	case errors.Is(err, recordings.ErrFull):
