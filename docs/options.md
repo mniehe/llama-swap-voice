@@ -5,7 +5,8 @@ module writes into llama-swap. For a first setup, start with the
 [README](../README.md#quick-start).
 
 All options are under `services.llama-swap-voice`. Related pages:
-[the HTTP API](api.md) and [the Qwen TTS server](qwen-tts-server.md).
+[the HTTP API](api.md), [recordings](recordings.md) and
+[the Qwen TTS server](qwen-tts-server.md).
 
 ## Conventions
 
@@ -234,20 +235,25 @@ options does not clear the evaluation error.
 
 This option keeps the audio of transcriptions, so that you can listen to
 them and review the transcripts. It is off by default.
+[Recordings](recordings.md) describes how the service saves them, the files
+it writes, reviews and speaker profiles, retention and the size cap,
+cleanup, upgrades and rollback.
 
 | Option | Type | Default | Effect |
 |---|---|---|---|
 | `recordings.enable` | boolean | `false` | Keeps the audio and transcript of every successful transcription, from the HTTP API and from the Wyoming listener, in `<stateDir>/recordings`. Serves the [recordings page](api.md#recordings) at `/recordings` on the HTTP port. |
 | `recordings.allowedHosts` | list of strings | `[]` | Hosts that the recordings page answers besides `127.0.0.1`, `[::1]`, `localhost` and `host`. An entry without a port, such as `voice.example.org`, matches that host on every port; `voice.example.org:8443` matches that port only. An entry may not hold a comma, a slash or a space. |
 
-**Turning this on stores household speech.** Each recording stays on disk
-for 7 days. A recording that you mark kept on the page stays until you
-release it. The page has no authentication: anyone who can reach the HTTP
-port can listen to every recording, change its keep mark and its review, and
-edit the speaker profiles.
-Keep `host` on
-loopback, or put a reverse proxy that checks who is asking in front of the
-port.
+**Turning this on stores household speech.** A recording that is not kept
+is deleted within an hour of turning 7 days old, or earlier when the 1 GiB
+cap on all recordings needs room for a new one. A recording
+that you mark kept on the page stays until you release it, and the page
+keeps every recording flagged with a transcription error.
+[Retention and the size cap](recordings.md#retention-and-the-size-cap)
+gives the details. The page has no authentication: anyone who can reach the
+HTTP port can listen to every recording, change its keep mark and its
+review, and edit the speaker profiles. Keep `host` on loopback, or put a
+reverse proxy that checks who is asking in front of the port.
 
 The page answers only requests whose `Host` header names loopback, `host`
 or an entry of `recordings.allowedHosts`, and refuses others with a 403.
@@ -256,148 +262,6 @@ recordings by rebinding its own name to the service's address. Behind a
 reverse proxy, make the proxy pass the public `Host` through unchanged and
 list that host in `recordings.allowedHosts`; the service never reads
 `X-Forwarded-Host`.
-
-The service saves a recording in the background after the transcription
-succeeds and it has answered. A failed transcription saves nothing. A save
-that fails, for example because the disk is full, is logged as a warning;
-the client already has its transcript. Up to 64 MiB may wait to be saved,
-counting each recording's audio, its transcript and 512 bytes more; a
-recording that would pass that is dropped with a warning. Both warnings
-carry the request's `request_id`. On
-shutdown the service saves what is waiting until the shutdown budget,
-`shutdown.total` plus `shutdown.hard`, has passed, and drops the rest with
-a warning.
-
-Each recording is two files with the same name: `<id>.opus`, the audio that
-was sent to the ASR model as Ogg Opus (16 kHz mono, 32 kbps, about 14 MB an
-hour), and `<id>.json`:
-
-```json
-{"version":2,"revision":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","at":"2026-11-25T15:30:00.123456789Z","durationMs":2140,"source":"wyoming","transcript":"Turn of the kitten lights.","keep":true,"transcriptionError":true,"correctText":"Turn off the kitchen lights.","profiles":["3f9a1c0b7d2e4a65"],"validation":"corrected"}
-```
-
-`source` is `openai` for the HTTP API and `wyoming` for the Wyoming
-listener. `at` is the UTC time, to the nanosecond, at which the
-transcription finished and the recording was queued, not when it was saved.
-The id is that time to the second and a random suffix, such as
-`20261125T153000Z-1a2b3c4d`.
-
-The current format has `version` 2 and a randomly generated `revision` that
-changes on each metadata write. A restart keeps the revision, so a page
-loaded before it still names the current state until the next successful
-write. An older file, with `version` 1 or with neither field, is read
-without rewriting it; its next metadata write, of any kind, writes the
-current format. Unsupported or malformed versions are left on disk rather
-than read as older files.
-
-`validation`, `transcriptionError`, `correctText` and `profiles` hold the
-review of the recording. `validation` is `unverified` until someone judges
-the transcript, `accepted` when the transcript is what was said, and
-`corrected` when it is wrong and `correctText` is what was said.
-`transcriptionError` is `true` exactly when `validation` is `corrected`, and
-`correctText` is empty unless it is; a file that breaks either rule is not
-read. `correctText` is at most 16 KiB, with each line break stored as one
-LF. A recording is non-speech, meaning nobody spoke, when its expected text
-is empty and validated: `accepted` with an empty `transcript`, or
-`corrected` with an empty `correctText`. An empty `transcript` that nobody
-has judged stays `unverified`. `profiles` holds the ids of the recording's
-speakers. `transcript` always holds what the recogniser returned; a review
-never changes it. Older files have no `validation`: a flagged file reads as
-`corrected` and any other as `unverified`. A `.json` written before the
-review fields existed lacks them and reads as unverified, with no correct
-text and no speakers. Speakers that an older release saved on a non-speech
-recording stay through every other change, until someone removes them or
-confirms a non-speech verdict that clears them.
-
-A revision-checked review edit, which the service's code offers but the
-recordings page does not yet use, carries a verdict, speaker changes or
-both, and keeps the recording. It adds a speaker only to a validated
-recording that is not non-speech, and it removes a recording's speakers
-when it marks the recording as non-speech, only if the edit confirms that.
-The existing form keeps its behaviour: it assigns speakers whatever the
-validation, a flag sets `corrected`, clearing the flag sets `unverified`,
-and it leaves an `accepted` recording accepted.
-
-In legacy files without a version, a flagged recording is treated as kept
-even if `keep` is `false`. From `version` 1 on, `keep` is
-independent of the review: a revision-checked release makes a reviewed
-recording temporary without dropping its review, including after a
-restart, and the recording then expires 7 days after `at`, as if it had
-never been kept. The existing unversioned page and forms do not expose that
-release: they still keep flagged recordings and refuse a keep-only release
-while the flag remains set. Renaming or deleting a profile never changes a
-recording's `keep`, `at` or `revision`.
-
-The speaker profiles live in one more file in the directory,
-`profiles.json`, which the service writes when you first add a profile:
-
-```json
-{"profiles":[{"id":"3f9a1c0b7d2e4a65","name":"Anna"}]}
-```
-
-The service picks each id, 16 random hex digits. A recording names its
-speakers by id, so a rename shows on every recording at once. Deleting a
-profile rewrites only `profiles.json`: a recording that named it no longer
-shows it, and drops its id the next time the service writes that
-recording's `.json`. At start the service refuses to run when
-`profiles.json` is not a regular file (a symlink, a directory or a FIFO,
-which it never opens), is over 32 KiB, is not valid UTF-8, or is not one
-JSON object whose only key is a `profiles` list: a missing or `null` list,
-another key, a profile with a key besides `id` and `name`, or anything after
-the object refuses it. It also refuses a file that breaks a rule the
-profiles page enforces: more than 64 profiles, an id that is not 16
-lowercase hex digits, or a name that is empty, over 64 bytes, has spaces
-around it, holds a character that is not graphic (a control or format
-character, or a line or paragraph separator), or that another profile has,
-ignoring case. `{"profiles":[]}` is valid. Mend or delete the file to start
-it again; deleting it removes every profile from every recording.
-`profiles.json` counts toward the cap.
-
-Rolling back reads these files in one of two ways. A release that reads
-`version` 1 skips each `version` 2 pair as unsupported: it neither lists nor
-deletes it, and still counts its bytes toward the cap. Such a pair returns
-unchanged when the newer release runs again. A release predating versioned
-metadata reads a `version` 2 file as legacy and ignores `validation`; when
-it rewrites the file, for a change of its keep mark, it drops `version`,
-`revision` and `validation`. An acceptance is then lost, and a corrected
-recording is treated as kept again, even if a newer release had released
-it. A release older still, without the review fields, also drops
-`transcriptionError`, `correctText` and `profiles` on that rewrite, so the
-recording keeps only its `keep`. A release before the profiles leaves
-`profiles.json` alone and does not count it toward the cap.
-
-The service deletes recordings that are not kept and are older than 7 days,
-once when it starts and then every hour. The two files of all recordings
-together may take at most 1 GiB. Before a save that would pass that cap, the
-service deletes the oldest recordings that are not kept until the new one
-fits. Kept recordings count toward the cap, and so do the recordings left
-for you below, any file the service failed to delete, and `profiles.json`.
-When those alone
-leave no room, the service saves nothing and logs a warning. An edit never
-deletes a recording to make room: a review, a keep change, a new profile or
-a rename that makes its file larger is refused when the store would then
-pass the cap, and the page answers 507. An edit that does not make its file
-larger, and deleting a profile, are always allowed. A deletion that
-fails is logged as a warning and the service goes on with the others. The
-retention, the cap and the interval are fixed.
-
-The recordings directory must belong to the service alone. At start and
-every hour the service deletes, besides expired recordings, the files that
-an interrupted save or delete leaves: a `.opus` or `.json` file without its
-partner, and its own temporary files, `probe-<digits>.tmp`,
-`<id>.opus.<digits>.tmp`, `<id>.json.<digits>.tmp` and
-`profiles.json.<digits>.tmp`. It never deletes `profiles.json` and leaves
-other files alone.
-
-At start the service logs one warning for each recording whose `.json` does
-not decode, has no `keep` of `true` or `false` or no recording time, is over
-7 MiB, or cannot be read once open, and for each recording with a file whose
-size it cannot read. The warning names its id and, for a `.json`, the
-reason. It leaves both files of such a recording on disk for you to
-delete: it does not list, expire or evict it, because it cannot read its
-keep mark, but its files count toward the cap. A `.json` the service cannot
-open at all, for example because of its permissions, stops the service from
-starting.
 
 With `recordings.enable` on, the module creates `<stateDir>/recordings`
 with mode `0700`, owned by `user` and `group`, and makes that directory,
@@ -660,7 +524,7 @@ variables only when `WYOMING_ENABLED` is `true`, and `RECORDINGS_DIR` and
 | `WYOMING_STREAMING` | `wyoming.streaming` | `sentences` | How the service speaks a [streamed synthesis](api.md#streamed-synthesis): `sentences` speaks each sentence as it completes and advertises streaming in `info`; `whole` speaks the whole text after `synthesize-stop` and advertises no streaming. |
 | `WYOMING_STREAMINGMAXCHARS` | `wyoming.streamingMaxChars` | `300` | 1 to `TTS_MAXINPUTCHARS`. In `sentences` mode, the most characters of the sentences that one `synthesize-chunk` completes to join into one request. A longer sentence is spoken whole. The text of a stream not yet spoken plus an arriving chunk may not exceed `TTS_MAXINPUTCHARS`. |
 | `RECORDINGS_ENABLE` | `recordings.enable` | `false` | `true` keeps the audio and transcript of every successful transcription in `RECORDINGS_DIR` and serves the [recordings page](api.md#recordings). This stores household speech for 7 days, and kept recordings until they are released. |
-| `RECORDINGS_DIR` | `stateDir` | none | The directory of recordings, an absolute path, for the service alone: it deletes the [leftover files](#recordings) it finds there. Required when `RECORDINGS_ENABLE` is `true`. The service creates it with mode `0700` if it is missing, and refuses to start if it cannot create it or write to it. The module sets it to `<stateDir>/recordings`. |
+| `RECORDINGS_DIR` | `stateDir` | none | The directory of recordings, an absolute path, for the service alone: it deletes the [leftover files](recordings.md#leftover-files) it finds there. Required when `RECORDINGS_ENABLE` is `true`. The service creates it with mode `0700` if it is missing, and refuses to start if it cannot create it or write to it. The module sets it to `<stateDir>/recordings`. |
 | `RECORDINGS_ALLOWEDHOSTS` | `recordings.allowedHosts` | empty | The hosts, separated by commas, that the recordings page answers besides `127.0.0.1`, `[::1]`, `localhost` and `HOST`. Each is a host, an IPv6 address in brackets, or either with a port; a host without a port matches every port. The service refuses to start on an entry with a scheme, a path or a space. |
 
 Set a variable that has no option through `extraEnvironment`:
