@@ -247,7 +247,7 @@ cleanup, upgrades and rollback.
 **Turning this on stores household speech.** The service removes temporary
 recordings older than 7 days at startup and every hour. It may remove them
 sooner to make room under the 1 GiB cap. Kept recordings stay until you
-release them. Flagging a transcription error on the page keeps the recording.
+release them. Reviewing a transcript or changing its speakers keeps the recording.
 [Retention and the size cap](recordings.md#retention-and-the-size-cap)
 gives the details. The page has no authentication: anyone who can reach the
 HTTP port can listen to every recording, change its keep mark and its

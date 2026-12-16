@@ -107,7 +107,7 @@ reading the recordings. The service never reads `X-Forwarded-Host`, so a
 reverse proxy must pass the public `Host` through unchanged, and that host
 must be in `recordings.allowedHosts`.
 
-`GET /recordings/review` opens the newest recording in a read-only Review home, or an empty message if there are none. Use `?id=RECORDING_ID` to open a particular recording. A malformed query, malformed or empty ID, or repeated ID returns a JSON 400. Older and newer links follow capture order, including when recordings arrive or disappear; an unavailable recording shows a message with links to the newest and Library. The links work without JavaScript. With JavaScript, arrow keys and horizontal swipes on the review background also navigate, except during text selection or native control interaction. Navigation loads a new page and stops playback; it never starts the next recording. Other recording read failures return a generic JSON 500 and are logged. Its native audio player does not autoplay and works without JavaScript. Review links to Library, Speakers and the existing individual recording page; it makes no changes itself. The theme defaults to the system preference; the optional local script stores only the chosen theme in browser local storage. The Review page and its local assets under `/recordings/assets/` are available only with recordings enabled, use the same Host allow-list and send `Cache-Control: no-store` and `Content-Security-Policy: frame-ancestors 'none'`. No external assets are requested.
+`GET /recordings/review` opens the newest recording in the Review editor, or an empty message if there are none. Use `?id=RECORDING_ID` to open a particular recording. A malformed query, malformed or empty ID, or repeated ID returns a JSON 400. Older and newer links follow capture order, including when recordings arrive or disappear; an unavailable recording shows a message with links to the newest and Library. The links work without JavaScript. With JavaScript, arrow keys and horizontal swipes on the review background also navigate, except during text selection or native control interaction. Navigation loads a new page and stops playback; it never starts the next recording. Other recording read failures return a generic JSON 500 and are logged. Its native audio player does not autoplay and works without JavaScript. Review links to Library and Speakers and offers revision-checked editing. The theme defaults to the system preference; the optional local script stores only the chosen theme in browser local storage. The Review page and its local assets under `/recordings/assets/` are available only with recordings enabled, use the same Host allow-list and send `Cache-Control: no-store` and `Content-Security-Policy: frame-ancestors 'none'`. No external assets are requested.
 
 `GET /recordings` returns an HTML page that needs no JavaScript. It lists the
 newest 100 recordings, newest first, each with its UTC time, its length, its
@@ -115,9 +115,7 @@ source (`openai` or `wyoming`), the names of its speakers and the first
 2 KiB of its transcript, cut at a character and marked with an ellipsis when
 longer, and says how many of all the recordings it shows. Each row links to
 the recording's page and has an audio player and a button that marks the
-recording kept or releases it. A row flagged with a transcription error is
-marked "Transcription error" and has no button, because such a recording
-stays kept. When older recordings exist, an "Older" link leads to `GET /recordings?before={id}`, the next 100 recordings
+recording kept or releases it after a warning. A row flagged with a transcription error is marked "Transcription error" and can also be released without losing its correction. When older recordings exist, an "Older" link leads to `GET /recordings?before={id}`, the next 100 recordings
 older than `{id}`. When the recording `{id}` has been deleted since, the
 page starts at the end of the second in its id, so a recording made in that
 second may show on both pages. A `before` that is not one recording id with
@@ -140,53 +138,18 @@ carries `Content-Range: bytes */{size}`; a 416 for a `Range` it cannot parse
 carries no `Content-Range`. The transfer may take as long as sending the
 file at 16 KiB/s takes, and at least 10 seconds.
 
-`GET /recordings/{id}` returns the page of one recording, in HTML that needs
-no JavaScript: its time, length and source, an audio player, its whole
-transcript, and a form that reviews it, with a checkbox for each speaker
-profile. Like the list, it is rendered whole
-before it is sent and carries `Cache-Control: no-store` and
-`Content-Security-Policy: frame-ancestors 'none'`.
+`GET /recordings/{id}` returns the same script-free Review editor for that recording. It shows playback, the transcript, validation, retention and speaker controls. A correction appears first, with the original available separately. The page is rendered whole and carries `Cache-Control: no-store` and `Content-Security-Policy: frame-ancestors 'none'`.
 
-`POST /recordings/{id}` saves that form, an ordinary
-`application/x-www-form-urlencoded` form:
+`POST /recordings/{id}` accepts one explicit `action` and the displayed `revision` in an `application/x-www-form-urlencoded` form. Actions are `accept`, `correct`, `mark-nonspeech`, `clear-nonspeech`, `add-speaker` and `remove-speaker`. A correction uses `correctText`; speaker actions use one `profile`. An addition can also supply `verdict=accept` or `verdict=correct` with `correctText`, to validate and assign atomically. Marking non-speech with assigned speakers needs `confirm=true`. A correction must be non-empty UTF-8 and at most 16 KiB after CRLF and lone CR become LF. The original transcript never changes. A successful edit keeps the recording and answers 303 to `/recordings/{id}`. A malformed or ambiguous form, invalid action or value, or body over 100,928 bytes gets 400; an absent or stale revision gets 409. A missing recording gets 404 and a storage-full edit gets 507. Forms use the revision that was displayed, so an old tab cannot overwrite a newer edit.
 
-| Field | Meaning |
-|---|---|
-| `keep` | `true` keeps the recording; absent releases it. |
-| `transcriptionError` | `true` flags the transcript as wrong; absent clears the flag. |
-| `correctText` | What was said, at most 16 KiB of UTF-8 once each line break is one LF. Empty, with the flag, means the recogniser wrote text when nobody spoke. |
-| `profile` | The id of a speaker profile, once for each speaker. The recording's speakers become exactly these. |
-
-A ticked checkbox is sent as `true` and an unticked one not at all, as a
-browser does. A `profile` given twice counts once. A flagged recording is always kept, whatever `keep` says, so
-the 7-day expiry never deletes a test case. Without the flag, the service
-stores no correct text, whatever `correctText` says, and does not check it.
-The service stores each line break of the correct text, CRLF or a lone CR,
-as one LF, and measures the 16 KiB after that. The original transcript
-is never changed. On success the post answers 303 with
-`Location: /recordings/{id}`. A `keep` or `transcriptionError` with a value
-other than `true`; a `keep`, `transcriptionError` or `correctText` given
-twice; with the flag on, a correct text over 16 KiB or not valid UTF-8; a
-`profile` that names no profile; or a form over 100,928 bytes gets a 400.
-That bound fits all 64 profiles and the correct text at its limit even when
-every byte of it is a line break that the browser sends as `%0D%0A`. The
-service ignores fields it does not know, however often they are given.
-
-The form saves the whole review at once. Two saves of one recording, for
-example from two browser tabs, do not merge: the last save wins.
-
-`POST /recordings/{id}/keep` takes a form with one field, `keep`, set to
-`true` or `false` and given once. On success it answers 303 with
-`Location: /recordings`. Any other value, a missing or repeated field, or a
-form over 1 KiB gets a 400. Releasing a recording flagged with a
-transcription error gets a 409; clear the flag on its page first.
+`POST /recordings/{id}/keep` takes `keep=true` or `keep=false` and the displayed `revision`, and answers 303 to `/recordings`. A malformed keep field or body over 1 KiB gets 400; a missing or stale revision gets 409. Releasing preserves validation and speakers, but the original capture time still determines expiry and the recording may be removed sooner under storage pressure.
 
 `GET /recordings/profiles` returns the speaker profiles page, in HTML that
 needs no JavaScript, with the same headers as the list. A profile is a person
 whom recordings can be assigned to. The page lists the profiles in the order
 they were added, each with a form that renames it and a button that deletes
 it, and has a form that adds one. Each form posts one field, `name`, given
-once, except the delete form, which posts none:
+once, except the delete form, which posts `confirm=true` after confirmation:
 
 - `POST /recordings/profiles` adds a profile named `name`.
 - `POST /recordings/profiles/{profile}/rename` renames the profile
