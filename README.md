@@ -463,6 +463,58 @@ The Go tests decode the service's own output with opus-tools and ffmpeg.
 They skip those checks when the tools are missing, so run them inside the
 development shell. `AGENTS.md` lists every verification step.
 
+### Voice preview
+
+Run the local Review and Library pages with synthetic recordings:
+
+```sh
+nix develop -c preview
+```
+
+The preview needs the Nix development shell and a browser. It listens on
+`127.0.0.1:18080` and prints a seed and URLs for Review and Library. Stop any
+other service on that port before starting it. To repeat the generated tones
+and transcript variety, set `VOICE_PREVIEW_SEED` to the printed integer on the
+next run:
+
+```sh
+VOICE_PREVIEW_SEED=42 nix develop -c preview
+```
+
+The preview generates tones and synthetic transcripts; it does not open the
+service's configured recordings or voices. Recording IDs and timestamps are new
+on each run.
+Air builds the normal service entry point with the `preview` build tag. It
+rebuilds the preview when source files change and the browser reloads.
+Edits remain in the private temporary archive until the preview exits. Each
+new run creates a fresh archive. A normal exit, including Ctrl+C, removes it;
+a forced termination or machine failure can leave the temporary directory
+behind. Remove such a directory manually after checking its path.
+
+#### Browser smoke test
+
+Use a disposable copy so the source edits below do not change your checkout.
+Run these commands from the repository root:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir "$sandbox/tree" "$sandbox/tmp"
+git archive HEAD | tar -x -C "$sandbox/tree"
+cd "$sandbox/tree"
+nix develop -c env TMPDIR="$sandbox/tmp" preview
+```
+
+Keep the preview running while you perform these checks:
+
+1. Open the printed Review URL. Play the recording and seek to another position.
+2. Open Library, follow **Older** to the second page, and return to Review.
+3. Open the recording, note its URL, select **Keep**, and save. Confirm that **Keep** stays selected.
+4. In the browser console, set `window.previewSmoke = 1`. In the disposable copy, add a comment to `internal/openai/server.go`. Confirm that the page reloads, `window.previewSmoke` is now undefined, and the same recording URL still has **Keep** selected.
+5. Repeat the console and reload check after each of these edits in the disposable copy: change the Review heading in `internal/openai/review.templ`, add a comment to `internal/openai/reviewassets/review.css`, and add a comment to `internal/openai/reviewassets/navigation.js`. Check the new heading on Review and the comments in the corresponding Network responses.
+6. Press Ctrl+C. Confirm that `find "$sandbox/tmp" -mindepth 1 -print` prints nothing. Start the same command again and confirm that the newest recording has a different ID. Press Ctrl+C and check the temporary directory again.
+
+After the checks, remove the disposable copy with `rm -rf -- "$sandbox"`.
+
 ## Licence
 
 The repository is MIT, and so is the Qwen TTS server's own code.

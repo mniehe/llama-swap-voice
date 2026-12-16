@@ -32,7 +32,21 @@ const (
 )
 
 func main() {
-	cfg, err := loadConfig()
+	handled, err := previewPrepare(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, err)
+		os.Exit(exitFailure)
+	}
+	if handled {
+		return
+	}
+	cfg, preview, err := previewDefaults()
+	if err == nil && preview {
+		activatePreview()
+		err = cfg.Validate()
+	} else if err == nil {
+		cfg, err = loadConfig()
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", serviceName, err)
 		os.Exit(exitFailure)
@@ -212,6 +226,10 @@ func serve(ctx context.Context, cfg *ServiceConfig, service *services, logger *s
 func serveWith(ctx context.Context, cfg *ServiceConfig, service *services, logger *slog.Logger, listen listenFunc) error {
 	ls, err := bind(ctx, cfg, logger, listen)
 	if err != nil {
+		return previewBound(err)
+	}
+	if err := previewBound(nil); err != nil {
+		closeListeners(ls, logger)
 		return err
 	}
 
@@ -257,9 +275,13 @@ func serveOn(ctx context.Context, cfg *ServiceConfig, service *services, ls *lis
 	defer stopOngoing()
 
 	wyomingCfg := cfg.wyomingConfig(Version)
+	handler, err := previewHTTPHandler(service.api.Handler())
+	if err != nil {
+		return err
+	}
 	servers := &entrypoints{
 		http: &http.Server{
-			Handler:           service.api.Handler(),
+			Handler:           handler,
 			ReadHeaderTimeout: readHeaderTimeout,
 			IdleTimeout:       idleTimeout,
 			BaseContext: func(net.Listener) context.Context {
