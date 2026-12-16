@@ -153,6 +153,11 @@ func storedValidation(version int, stored *storedMetadata) (Validation, error) {
 		}
 		return Unverified, nil
 	}
+	// decodeVersion matches keys exactly but the struct decode does not, so a
+	// later case-variant null can still leave the field unset here.
+	if stored.Validation == nil {
+		return Unverified, errors.New("a current file has no validation")
+	}
 	validation := *stored.Validation
 	if stored.TranscriptionError != (validation == Corrected) {
 		return Unverified, errors.New("the transcription error flag disagrees with the validation")

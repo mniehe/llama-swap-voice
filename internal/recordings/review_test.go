@@ -648,6 +648,7 @@ func TestOpen_SkipsInconsistentValidation(t *testing.T) {
 		"numeric validation":           {2, `"transcriptionError":false,"correctText":"","profiles":[],"validation":1}`},
 		"missing validation":           {2, `"transcriptionError":false,"correctText":"","profiles":[]}`},
 		"null validation":              {2, `"transcriptionError":false,"correctText":"","profiles":[],"validation":null}`},
+		"case-variant null validation": {2, `"transcriptionError":false,"correctText":"","profiles":[],"validation":"accepted","Validation":null}`},
 		"version 1 with validation":    {1, `"transcriptionError":false,"correctText":"","profiles":[],"validation":"accepted"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
