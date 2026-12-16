@@ -1,0 +1,17 @@
+root = "."
+tmp_dir = ".voice-preview-air"
+
+[build]
+cmd = '''set -eu; test -n "${VOICE_PREVIEW_ROOT:-}"; test -n "${VOICE_PREVIEW_CAPABILITY:-}"; go run ./cmd/voice-preview check; build=$(mktemp -d "$VOICE_PREVIEW_ROOT/build.XXXXXXXX"); trap 'rm -rf -- "$build"' EXIT; cp go.mod go.sum "$build/"; cp -R internal cmd "$build/"; cd "$build"; go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate; go build -o "$build/app" ./cmd/voice-preview; mv "$build/app" "$VOICE_PREVIEW_ROOT/app"'''
+full_bin = '"$VOICE_PREVIEW_ROOT/app"'
+include_dir = ["cmd/voice-preview", "internal"]
+exclude_dir = [".voice-preview-air", "testdata"]
+include_ext = ["go", "templ", "html", "css", "js"]
+exclude_regex = ["_test.go$", "_templ.go$"]
+delay = 300
+send_interrupt = true
+kill_delay = "1s"
+stop_on_error = true
+
+[proxy]
+enabled = false

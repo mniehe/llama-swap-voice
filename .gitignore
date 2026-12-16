@@ -20,6 +20,9 @@ go.work
 # Review prep runs
 .claude/review-state/
 
+# Air build logs
+/.voice-preview-air/
+
 # Nix build output links
 result
 result-*

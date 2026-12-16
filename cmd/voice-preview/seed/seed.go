@@ -49,7 +49,7 @@ func Create(dir string, now time.Time, seedValue int64) (*recordings.Store, erro
 	rng := rand.New(rand.NewSource(seedValue)) //nolint:gosec // Synthetic preview data needs no cryptographic randomness.
 	for i := range recordingCount {
 		clock = now.UTC().Truncate(time.Second).Add(-time.Duration(i) * time.Hour)
-		wav, wavErr := tone(500+rng.Intn(2500), 220+rng.Intn(500))
+		wav, wavErr := tone(500+(i%5)*500+rng.Intn(250), 220+rng.Intn(500))
 		if wavErr != nil {
 			return nil, wavErr
 		}

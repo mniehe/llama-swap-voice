@@ -26,6 +26,45 @@ func TestSeedRejectsExistingFiles(t *testing.T) {
 	}
 }
 
+func TestSeedGuaranteesDurationVariety(t *testing.T) {
+	store, err := Create(t.TempDir(), time.Now(), 773)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := store.List("", 2)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows = %d, error %v", len(rows), err)
+	}
+	if rows[0].Duration == rows[1].Duration {
+		t.Fatalf("first two durations are both %v", rows[0].Duration)
+	}
+}
+
+func TestSeedReproducesContent(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	first, err := Create(t.TempDir(), now, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Create(t.TempDir(), now, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _, err := first.List("", 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := second.List("", 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range a {
+		if a[i].Duration != b[i].Duration || a[i].Transcript != b[i].Transcript || a[i].Validation != b[i].Validation {
+			t.Fatalf("recording %d differs for the same seed", i)
+		}
+	}
+}
+
 func TestSeedCreatesVariedPlayableRecordings(t *testing.T) {
 	now := time.Now().UTC()
 	store, err := Create(t.TempDir(), now, 42)
