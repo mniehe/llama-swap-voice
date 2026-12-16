@@ -19,6 +19,51 @@ func reviewToken(t *testing.T, store *recordings.Store, id string) string {
 	return snap.Revision
 }
 
+func TestReviewEdit_EmptyOriginalNeedsExplicitNonSpeech(t *testing.T) {
+	dir := t.TempDir()
+	id := plantTranscript(t, dir, "")
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	initial, err := store.Snapshot(id)
+	require.NoError(t, err)
+	assert.Equal(t, recordings.Unverified, initial.Recording.Validation)
+	assert.False(t, initial.Recording.NonSpeech)
+	path := recordingsPath + "/" + id
+	assert.Equal(t, http.StatusBadRequest, postRecordingForm(t, h, path, "action=correct&correctText=&revision="+initial.Revision).StatusCode)
+	assert.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, path, "action=mark-nonspeech&confirm=true&revision="+initial.Revision).StatusCode)
+	got, err := store.Snapshot(id)
+	require.NoError(t, err)
+	assert.Equal(t, recordings.Accepted, got.Recording.Validation)
+	assert.True(t, got.Recording.NonSpeech)
+	assert.True(t, got.Recording.Keep)
+}
+
+func TestReviewEdit_ReleaseSurvivesRestartAndCrossClipConflicts(t *testing.T) {
+	dir := t.TempDir()
+	ids := plantRecordings(t, dir, 2)
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	id, other := ids[0], ids[1]
+	original, err := store.Snapshot(id)
+	require.NoError(t, err)
+	path := recordingsPath + "/" + id
+	token := reviewToken(t, store, other)
+	assert.Equal(t, http.StatusConflict, postRecordingForm(t, h, path, "action=accept&revision="+token).StatusCode)
+	assert.Equal(t, http.StatusConflict, postRecordingForm(t, h, path+"/keep", "keep=true&revision="+token).StatusCode)
+	assert.Equal(t, http.StatusNotFound, postRecordingForm(t, h, recordingsPath+"/20261125T153000Z-deadbeef/keep", "keep=true").StatusCode)
+	assert.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, path, "action=correct&correctText=hello&revision="+original.Revision).StatusCode)
+	corrected, err := store.Snapshot(id)
+	require.NoError(t, err)
+	assert.True(t, corrected.Recording.Keep)
+	assert.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, path+"/keep", "keep=false&revision="+corrected.Revision).StatusCode)
+	reopened, err := recordings.Open(dir, steppingClock(), discardLogger())
+	require.NoError(t, err)
+	got, err := reopened.Snapshot(id)
+	require.NoError(t, err)
+	assert.False(t, got.Recording.Keep)
+	assert.Equal(t, "hello", got.Recording.CorrectText)
+	assert.Equal(t, original.Recording.Transcript, got.Recording.Transcript)
+	assert.Equal(t, original.Recording.At, got.Recording.At)
+}
+
 func TestReviewEdit_SpeakersNonSpeechAndStaleConfirmation(t *testing.T) {
 	dir := t.TempDir()
 	ids := plantRecordings(t, dir, 1)
