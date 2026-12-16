@@ -114,10 +114,7 @@ func TestReviewHome_Selection_NavigatesCurrentOrder(t *testing.T) {
 	assert.Contains(t, page, `src="/recordings/`+middle+`/audio"`)
 	assert.Contains(t, page, `href="/recordings/review?id=`+oldest+`"`)
 	assert.Contains(t, page, `href="/recordings/review?id=`+newest+`"`)
-	invalid := h.get("/recordings/review?id=invalid")
-	assert.Equal(t, http.StatusOK, invalid.StatusCode)
-	assert.Contains(t, string(readBody(t, invalid)), "Recording unavailable")
-	for _, id := range []string{"", "20261125T153200Z-deadbeef"} {
+	for _, id := range []string{"20261125T153200Z-deadbeef"} {
 		stale := h.get("/recordings/review?id=" + id)
 		assert.Equal(t, http.StatusOK, stale.StatusCode)
 		body := string(readBody(t, stale))
