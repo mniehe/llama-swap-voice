@@ -173,7 +173,7 @@ func (s *Server) recordingRoutes() []route {
 		s.writeError(w, http.StatusForbidden, errors.New("cross-origin request refused"))
 	}))
 	protect := func(next http.HandlerFunc) http.HandlerFunc {
-		return s.allowedHost(protection.Handler(s.formOnly(next)).ServeHTTP)
+		return notStored(s.allowedHost(protection.Handler(s.formOnly(next)).ServeHTTP))
 	}
 	recording := recordingsRoute + "/{" + recordingIDKey + "}"
 	profile := recordingsRoute + "/" + profilesSegment + "/{" + profileIDKey + "}"
@@ -538,7 +538,7 @@ func (s *Server) handleProfileDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	confirm, err := singleField(r.PostForm, "confirm")
-	if err != nil || confirm != "true" || len(r.PostForm) != 1 {
+	if err != nil || confirm != "true" || (len(r.PostForm) != 1 && !(len(r.PostForm) == 2 && len(r.PostForm["pad"]) == 1)) {
 		s.writeError(w, http.StatusBadRequest, errors.New("confirm profile deletion"))
 		return
 	}
@@ -724,7 +724,7 @@ func (s *Server) recordingFailure(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, recordings.ErrNotFound):
 		s.writeError(w, http.StatusNotFound, fmt.Errorf("%s not found", r.URL.Path))
 		return
-	case errors.Is(err, recordings.ErrInvalid):
+	case errors.Is(err, recordings.ErrInvalid), errors.Is(err, recordings.ErrUnconfirmed):
 		s.writeError(w, http.StatusBadRequest, err)
 		return
 	case errors.Is(err, recordings.ErrFlaggedKept), errors.Is(err, recordings.ErrDuplicateName), errors.Is(err, recordings.ErrConflict):

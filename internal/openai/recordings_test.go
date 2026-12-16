@@ -215,7 +215,7 @@ func TestRecordingKeep_PersistsAndRedirects(t *testing.T) {
 		if keep {
 			value = "true"
 		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, keepPath, strings.NewReader("keep="+value))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, keepPath, strings.NewReader("keep="+value+"&revision="+reviewToken(t, store, rec.ID)))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", contentTypeForm)
 		resp, err := client.Do(req)
@@ -448,7 +448,7 @@ func TestRecordingKeep_FormAtTheLimitIsAccepted(t *testing.T) {
 	ids := plantRecordings(t, dir, 1)
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
 
-	resp := h.postUnfollowed(recordingsPath+"/"+ids[0]+"/keep", contentTypeForm, strings.NewReader(keepFormOf(t, maxKeepFormBytes)))
+	resp := h.postUnfollowed(recordingsPath+"/"+ids[0]+"/keep", contentTypeForm, strings.NewReader(keepFormOf(t, maxKeepFormBytes-len("&revision=")-len(reviewToken(t, store, ids[0])))+"&revision="+reviewToken(t, store, ids[0])))
 
 	assert.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	assert.True(t, onlyRecording(t, store).Keep)
@@ -590,7 +590,7 @@ func TestRecordingRoutes_ForeignHostIsForbidden(t *testing.T) {
 func TestRecordingRoutes_AllowedHostsAreServed(t *testing.T) {
 	dir := t.TempDir()
 	ids := plantRecordings(t, dir, 1)
-	h, _ := newRecordingHarnessAllowing(t, dir, recordedText, []string{"Voice.Example", "proxy.example:8443"})
+	h, store := newRecordingHarnessAllowing(t, dir, recordedText, []string{"Voice.Example", "proxy.example:8443"})
 
 	for _, host := range []string{"127.0.0.1", "127.0.0.1:8920", "localhost", "localhost:8920", "[::1]", "[::1]:8920", "voice.example", "VOICE.example:443", "proxy.example:8443"} {
 		page := h.requestAs(http.MethodGet, recordingsPath, host, "", nil)
@@ -599,13 +599,13 @@ func TestRecordingRoutes_AllowedHostsAreServed(t *testing.T) {
 		audio := h.requestAs(http.MethodGet, recordingsPath+"/"+ids[0]+"/audio", host, "", nil)
 		assert.Equal(t, http.StatusOK, audio.StatusCode, "audio as %s", host)
 
-		keep := h.requestAs(http.MethodPost, recordingsPath+"/"+ids[0]+"/keep", host, "keep=true", nil)
+		keep := h.requestAs(http.MethodPost, recordingsPath+"/"+ids[0]+"/keep", host, "keep=true&revision="+reviewToken(t, store, ids[0]), nil)
 		assert.Equal(t, http.StatusSeeOther, keep.StatusCode, "keep as %s", host)
 
 		one := h.requestAs(http.MethodGet, recordingsPath+"/"+ids[0], host, "", nil)
 		assert.Equal(t, http.StatusOK, one.StatusCode, "recording page as %s", host)
 
-		edit := h.requestAs(http.MethodPost, recordingsPath+"/"+ids[0], host, "keep=true", nil)
+		edit := h.requestAs(http.MethodPost, recordingsPath+"/"+ids[0], host, "action=accept&revision="+reviewToken(t, store, ids[0]), nil)
 		assert.Equal(t, http.StatusSeeOther, edit.StatusCode, "recording form as %s", host)
 	}
 }
@@ -629,7 +629,7 @@ func TestRecordingKeep_CrossSiteIsForbidden(t *testing.T) {
 	}
 	assert.False(t, onlyRecording(t, store).Keep)
 
-	sameOrigin := h.requestAs(http.MethodPost, path, "127.0.0.1", "keep=true", map[string]string{"Sec-Fetch-Site": "same-origin"})
+	sameOrigin := h.requestAs(http.MethodPost, path, "127.0.0.1", "keep=true&revision="+reviewToken(t, store, ids[0]), map[string]string{"Sec-Fetch-Site": "same-origin"})
 	assert.Equal(t, http.StatusSeeOther, sameOrigin.StatusCode, "the page's own form")
 }
 
@@ -859,16 +859,16 @@ func TestRecordingPage_ShowsTheWholeTranscriptAndTheFormState(t *testing.T) {
 	assert.NotContains(t, plain, "<script>")
 	assert.Contains(t, plain, `<audio controls preload="none" src="/recordings/`+id+`/audio">`)
 	assert.Contains(t, plain, `<form method="post" action="/recordings/`+id+`">`)
-	assert.Contains(t, plain, `<input type="checkbox" name="keep" value="true">`)
-	assert.Contains(t, plain, `<input type="checkbox" name="transcriptionError" value="true">`)
-	assert.Contains(t, plain, `<textarea name="correctText" rows="4" cols="80">`+"\n</textarea>")
+	assert.Contains(t, plain, `<input type="hidden" name="keep" value="true">`)
+	assert.Contains(t, plain, `name="action" value="accept"`)
+	assert.Contains(t, plain, `<textarea name="correctText" rows="4">`+"\n"+strings.Repeat("x", 2*previewBytes)+escapedTranscript+"</textarea>")
 
 	require.NoError(t, store.Annotate(id, recordings.Annotation{TranscriptionError: true, CorrectText: scriptCorrection}))
 	flagged := fetchRecordingPage(t, h, id)
 
-	assert.Contains(t, flagged, `<input type="checkbox" name="keep" value="true" checked>`)
-	assert.Contains(t, flagged, `<input type="checkbox" name="transcriptionError" value="true" checked>`)
-	assert.Contains(t, flagged, `<textarea name="correctText" rows="4" cols="80">`+"\n"+escapedScript+`</textarea>`)
+	assert.Contains(t, flagged, `<p class="muted">Kept</p>`)
+	assert.Contains(t, flagged, `Original transcript`)
+	assert.Contains(t, flagged, `<textarea name="correctText" rows="4">`+"\n"+escapedScript+`</textarea>`)
 }
 
 // postRecording posts form to the page of the recording id without
@@ -889,14 +889,14 @@ func TestRecordingForm_SavesEachFieldAndRedirectsToThePage(t *testing.T) {
 		form string
 		want recordings.Recording
 	}{
-		{"keep=true", recordings.Recording{Keep: true}},
-		{"", recordings.Recording{}},
-		{"transcriptionError=true&correctText=" + url.QueryEscape(spokenWords), recordings.Recording{Keep: true, TranscriptionError: true, CorrectText: spokenWords}},
-		{"transcriptionError=true&correctText=", recordings.Recording{Keep: true, TranscriptionError: true}},
-		{"keep=true&correctText=" + url.QueryEscape(spokenWords), recordings.Recording{Keep: true}},
+		{"action=accept", recordings.Recording{Keep: true}},
+		{"action=correct&correctText=" + url.QueryEscape(spokenWords), recordings.Recording{Keep: true, TranscriptionError: true, CorrectText: spokenWords}},
+		{"action=mark-nonspeech&confirm=true", recordings.Recording{Keep: true, TranscriptionError: true}},
+		{"action=clear-nonspeech", recordings.Recording{Keep: true}},
+		{"action=accept", recordings.Recording{Keep: true}},
 	}
 	for _, step := range steps {
-		resp := postRecording(t, h, id, step.form)
+		resp := postRecording(t, h, id, step.form+"&revision="+reviewToken(t, store, id))
 
 		assert.Equal(t, http.StatusSeeOther, resp.StatusCode, "form %q", step.form)
 		assert.Equal(t, recordingsPath+"/"+id, resp.Header.Get("Location"), "form %q", step.form)
@@ -914,7 +914,7 @@ func TestRecordingForm_SavesEachFieldAndRedirectsToThePage(t *testing.T) {
 func recordingFormOf(t *testing.T, size int) string {
 	t.Helper()
 
-	form := "keep=true&pad="
+	form := "action=accept&pad="
 	require.LessOrEqual(t, len(form), size)
 
 	return form + strings.Repeat("p", size-len(form))
@@ -925,7 +925,8 @@ func TestRecordingForm_AtTheLimitIsAccepted(t *testing.T) {
 	ids := plantRecordings(t, dir, 1)
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
 
-	resp := postRecording(t, h, ids[0], recordingFormOf(t, maxRecordingFormBytes))
+	token := reviewToken(t, store, ids[0])
+	resp := postRecording(t, h, ids[0], recordingFormOf(t, maxRecordingFormBytes-len("&revision=")-len(token))+"&revision="+token)
 
 	assert.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	assert.True(t, onlyRecording(t, store).Keep)
@@ -938,15 +939,15 @@ func TestRecordingForm_RefusalsAreBadRequestAndSaveNothing(t *testing.T) {
 
 	for name, form := range map[string]string{
 		"form one byte over":     recordingFormOf(t, maxRecordingFormBytes+1),
-		"correct text over":      "keep=true&transcriptionError=true&correctText=" + strings.Repeat("x", correctTextBytes+1),
-		"correct text not UTF-8": "keep=true&transcriptionError=true&correctText=%FF",
-		"keep not true":          "keep=yes",
-		"error not true":         "keep=true&transcriptionError=on",
-		"keep twice":             "keep=true&keep=true",
-		"correct text twice":     "keep=true&transcriptionError=true&correctText=a&correctText=b",
-		"malformed escape":       "keep=true&correctText=%zz",
+		"correct text over":      "action=correct&correctText=" + strings.Repeat("x", correctTextBytes+1),
+		"correct text not UTF-8": "action=correct&correctText=%FF",
+		"invalid action":         "action=wrong",
+		"unrelated field":        "action=accept&keep=true",
+		"action twice":           "action=accept&action=accept",
+		"correct text twice":     "action=correct&correctText=a&correctText=b",
+		"malformed escape":       "action=correct&correctText=%zz",
 	} {
-		resp := postRecording(t, h, ids[0], form)
+		resp := postRecording(t, h, ids[0], form+"&revision="+reviewToken(t, store, ids[0]))
 
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, name)
 		assert.Equal(t, contentTypeJSON, resp.Header.Get("Content-Type"), name)
@@ -964,7 +965,7 @@ func TestRecordingForm_CorrectTextAtTheLimitIsAccepted(t *testing.T) {
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
 	text := strings.Repeat("x", correctTextBytes)
 
-	resp := postRecording(t, h, ids[0], "transcriptionError=true&correctText="+text)
+	resp := postRecording(t, h, ids[0], "action=correct&revision="+reviewToken(t, store, ids[0])+"&correctText="+text)
 
 	assert.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	got, err := store.Recording(ids[0])
@@ -991,21 +992,20 @@ func TestRecordingForm_CrossSiteIsForbidden(t *testing.T) {
 	assert.False(t, onlyRecording(t, store).TranscriptionError)
 }
 
-func TestRecordingKeep_ReleasingAFlaggedRecordingIsConflict(t *testing.T) {
+func TestRecordingKeep_ReleasingAFlaggedRecordingPreservesCorrection(t *testing.T) {
 	dir := t.TempDir()
 	ids := plantRecordings(t, dir, 1)
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
 	require.NoError(t, store.Annotate(ids[0], recordings.Annotation{TranscriptionError: true}))
 
-	resp := h.requestAs(http.MethodPost, recordingsPath+"/"+ids[0]+"/keep", "127.0.0.1", "keep=false", nil)
+	resp := h.requestAs(http.MethodPost, recordingsPath+"/"+ids[0]+"/keep", "127.0.0.1", "keep=false&revision="+reviewToken(t, store, ids[0]), nil)
 
-	assert.Equal(t, http.StatusConflict, resp.StatusCode)
-	assert.Equal(t, contentTypeJSON, resp.Header.Get("Content-Type"))
-	assert.Contains(t, errorMessage(t, resp), "clear the transcription error first")
-	assert.True(t, onlyRecording(t, store).Keep)
+	assert.Equal(t, http.StatusSeeOther, resp.StatusCode)
+	assert.False(t, onlyRecording(t, store).Keep)
+	assert.True(t, onlyRecording(t, store).TranscriptionError)
 }
 
-func TestRecordingsPage_LinksRowsAndMarksFlaggedOnesWithoutRelease(t *testing.T) {
+func TestRecordingsPage_LinksRowsAndMarksFlaggedOnesWithRelease(t *testing.T) {
 	dir := t.TempDir()
 	ids := plantRecordings(t, dir, 2)
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
@@ -1020,7 +1020,7 @@ func TestRecordingsPage_LinksRowsAndMarksFlaggedOnesWithoutRelease(t *testing.T)
 	}
 	assert.Equal(t, 1, strings.Count(page, flaggedMark), "only the flagged row is marked")
 	assert.Contains(t, page, `action="/recordings/`+plain+`/keep"`, "a kept row can be released")
-	assert.NotContains(t, page, `action="/recordings/`+flagged+`/keep"`, "a flagged row cannot be released")
+	assert.Contains(t, page, `action="/recordings/`+flagged+`/keep"`, "a flagged row can be released")
 }
 
 const (
@@ -1096,7 +1096,7 @@ func TestProfileRoutes_AddRenameAndDeleteRedirectToTheProfilesPage(t *testing.T)
 	assert.Equal(t, profilesPath, renamed.Header.Get("Location"))
 	assert.Equal(t, []string{"Annabel"}, profileNamesOf(store))
 
-	deleted := postProfiles(t, h, profilesPath+"/"+id+"/delete", "")
+	deleted := postProfiles(t, h, profilesPath+"/"+id+"/delete", "confirm=true")
 	assert.Equal(t, http.StatusSeeOther, deleted.StatusCode)
 	assert.Equal(t, profilesPath, deleted.Header.Get("Location"))
 	assert.Empty(t, profileNamesOf(store))
@@ -1191,7 +1191,11 @@ func TestProfileRoutes_UnknownOrMalformedProfileIsNotFound(t *testing.T) {
 
 	for _, id := range []string{unknownProfileID, "x", "..%2Fx", strings.Repeat("A", 16)} {
 		for _, action := range []string{"rename", "delete"} {
-			resp := postProfiles(t, h, profilesPath+"/"+id+"/"+action, "name=Ben")
+			form := "name=Ben"
+			if action == "delete" {
+				form = "confirm=true"
+			}
+			resp := postProfiles(t, h, profilesPath+"/"+id+"/"+action, form)
 
 			assert.Equal(t, http.StatusNotFound, resp.StatusCode, "%s %q", action, id)
 			assert.Equal(t, contentTypeJSON, resp.Header.Get("Content-Type"), "%s %q", action, id)
@@ -1248,8 +1252,9 @@ func TestRecordingPage_OffersEachProfileWithItsState(t *testing.T) {
 
 	page := fetchRecordingPage(t, h, ids[0])
 
-	assert.Contains(t, page, `<input type="checkbox" name="profile" value="`+anna.ID+`" checked> `+escapedName)
-	assert.Contains(t, page, `<input type="checkbox" name="profile" value="`+ben.ID+`"> Ben`)
+	assert.Contains(t, page, `name="profile" value="`+anna.ID+`">`+escapedName)
+	assert.Contains(t, page, `Assign Ben`)
+	assert.Contains(t, page, `name="profile" value="`+ben.ID+`"`)
 	assert.Contains(t, page, `<a href="/recordings/profiles">`)
 }
 
@@ -1260,13 +1265,17 @@ func TestRecordingForm_SavesProfiles(t *testing.T) {
 	anna := addProfile(t, store, "Anna")
 	ben := addProfile(t, store, "Ben")
 
-	both := postRecording(t, h, ids[0], "profile="+ben.ID+"&profile="+anna.ID)
+	first := postRecording(t, h, ids[0], "action=add-speaker&verdict=accept&profile="+ben.ID+"&revision="+reviewToken(t, store, ids[0]))
+	require.Equal(t, http.StatusSeeOther, first.StatusCode)
+	both := postRecording(t, h, ids[0], "action=add-speaker&profile="+anna.ID+"&revision="+reviewToken(t, store, ids[0]))
 	require.Equal(t, http.StatusSeeOther, both.StatusCode)
 	got, err := store.Recording(ids[0])
 	require.NoError(t, err)
 	assert.Equal(t, []recordings.Profile{ben, anna}, got.Profiles)
 
-	none := postRecording(t, h, ids[0], "keep=true")
+	removed := postRecording(t, h, ids[0], "action=remove-speaker&profile="+ben.ID+"&revision="+reviewToken(t, store, ids[0]))
+	require.Equal(t, http.StatusSeeOther, removed.StatusCode)
+	none := postRecording(t, h, ids[0], "action=remove-speaker&profile="+anna.ID+"&revision="+reviewToken(t, store, ids[0]))
 	require.Equal(t, http.StatusSeeOther, none.StatusCode)
 	got, err = store.Recording(ids[0])
 	require.NoError(t, err)
@@ -1280,7 +1289,7 @@ func TestRecordingForm_UnknownProfileIsBadRequest(t *testing.T) {
 	anna := addProfile(t, store, "Anna")
 
 	for _, form := range []string{"profile=" + unknownProfileID, "profile=" + anna.ID + "&profile=" + unknownProfileID, "profile="} {
-		resp := postRecording(t, h, ids[0], "keep=true&"+form)
+		resp := postRecording(t, h, ids[0], "action=add-speaker&verdict=accept&revision="+reviewToken(t, store, ids[0])+"&"+form)
 
 		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, form)
 		assert.Contains(t, errorMessage(t, resp), "profile", form)
@@ -1295,20 +1304,18 @@ func TestRecordingForm_EveryProfileFitsTheBound(t *testing.T) {
 	dir := t.TempDir()
 	ids := plantRecordings(t, dir, 1)
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
-	form := url.Values{
-		"keep":               {"true"},
-		"transcriptionError": {"true"},
-		"correctText":        {strings.Repeat("é", correctTextBytes/2)},
-	}
 	for i := range profileLimit {
-		form.Add("profile", addProfile(t, store, fmt.Sprintf("person %d", i)).ID)
+		profile := addProfile(t, store, fmt.Sprintf("person %d", i))
+		form := url.Values{"action": {"add-speaker"}, "profile": {profile.ID}, "revision": {reviewToken(t, store, ids[0])}}
+		if i == 0 {
+			form.Set("verdict", "correct")
+			form.Set("correctText", strings.Repeat("é", correctTextBytes/2))
+		}
+		body := form.Encode()
+		require.LessOrEqual(t, len(body), maxRecordingFormBytes)
+		resp := postRecording(t, h, ids[0], body)
+		require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	}
-	body := form.Encode()
-	require.LessOrEqual(t, len(body), maxRecordingFormBytes)
-
-	resp := postRecording(t, h, ids[0], body)
-
-	assert.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	got, err := store.Recording(ids[0])
 	require.NoError(t, err)
 	assert.Len(t, got.Profiles, profileLimit)

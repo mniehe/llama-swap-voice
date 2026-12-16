@@ -116,7 +116,7 @@ func TestRecordingPosts_AFormWithParametersOrAnyCaseIsAccepted(t *testing.T) {
 	h, store := newRecordingHarnessIn(t, dir, recordedText)
 
 	for i, contentType := range []string{formType + "; charset=UTF-8", "Application/X-WWW-Form-Urlencoded"} {
-		review := postTyped(t, h, recordingsPath+"/"+ids[0], contentType, "keep=true")
+		review := postTyped(t, h, recordingsPath+"/"+ids[0], contentType, "action=accept&revision="+reviewToken(t, store, ids[0]))
 		assert.Equal(t, http.StatusSeeOther, review.StatusCode, contentType)
 
 		add := postTyped(t, h, profilesPath, contentType, fmt.Sprintf("name=person+%d", i))
@@ -149,7 +149,7 @@ func TestRecordingPosts_FullStoreIsInsufficientStorage(t *testing.T) {
 	require.NoError(t, err)
 
 	for route, post := range map[string]formPost{
-		"review":      {recordingsPath + "/" + ids[0], "transcriptionError=true&correctText=" + url.QueryEscape(spokenWords)},
+		"review":      {recordingsPath + "/" + ids[0], "action=correct&revision=" + reviewToken(t, store, ids[0]) + "&correctText=" + url.QueryEscape(spokenWords)},
 		"profile add": {profilesPath, "name=Ben"},
 	} {
 		resp := postRecordingForm(t, h, post.path, post.body)
@@ -163,7 +163,7 @@ func TestRecordingPosts_FullStoreIsInsufficientStorage(t *testing.T) {
 	assert.Equal(t, before, after, "the review is not saved")
 	assert.Equal(t, []string{"Anna"}, profileNamesOf(store))
 
-	deleted := postRecordingForm(t, h, profilesPath+"/"+plantedProfile+"/delete", "")
+	deleted := postRecordingForm(t, h, profilesPath+"/"+plantedProfile+"/delete", "confirm=true")
 	assert.Equal(t, http.StatusSeeOther, deleted.StatusCode, "a delete is always allowed")
 	assert.Empty(t, store.Profiles())
 }
@@ -197,7 +197,7 @@ func TestRecordingPage_KeepsALeadingNewlineOfTheCorrectText(t *testing.T) {
 
 	// HTML drops one newline directly after <textarea>; the page writes one
 	// of its own, so the text's own newline is what the browser shows.
-	assert.Contains(t, page, textareaOpen+"\n\n"+spokenWords+"</textarea>")
+	assert.Contains(t, page, `<textarea name="correctText" rows="4">`+"\n\n"+spokenWords+"</textarea>")
 }
 
 func TestRecordingForm_LineBreaksAreSavedAsLF(t *testing.T) {
@@ -212,7 +212,7 @@ func TestRecordingForm_LineBreaksAreSavedAsLF(t *testing.T) {
 	} {
 		require.LessOrEqual(t, len(text), correctTextBytes, name)
 		crlf := strings.ReplaceAll(text, "\n", "\r\n")
-		body := "transcriptionError=true&correctText=" + url.QueryEscape(crlf)
+		body := "action=correct&revision=" + reviewToken(t, store, ids[0]) + "&correctText=" + url.QueryEscape(crlf)
 		require.LessOrEqual(t, len(body), recordingFormLimit, name)
 
 		resp := postRecordingForm(t, h, recordingsPath+"/"+ids[0], body)
@@ -223,7 +223,7 @@ func TestRecordingForm_LineBreaksAreSavedAsLF(t *testing.T) {
 		assert.Equal(t, text, got.CorrectText, name)
 	}
 
-	resp := postRecordingForm(t, h, recordingsPath+"/"+ids[0], "transcriptionError=true&correctText="+url.QueryEscape("turn\roff\r\n"))
+	resp := postRecordingForm(t, h, recordingsPath+"/"+ids[0], "action=correct&revision="+reviewToken(t, store, ids[0])+"&correctText="+url.QueryEscape("turn\roff\r\n"))
 	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
 	got, err := store.Recording(ids[0])
 	require.NoError(t, err)
@@ -238,8 +238,8 @@ func TestRecordingPage_ShowsAKeptRecordingWithoutAnError(t *testing.T) {
 
 	page := fetchRecordingPage(t, h, ids[0])
 
-	assert.Contains(t, page, `<input type="checkbox" name="keep" value="true" checked>`)
-	assert.Contains(t, page, `<input type="checkbox" name="transcriptionError" value="true">`)
+	assert.Contains(t, page, `<p class="muted">Kept</p>`)
+	assert.Contains(t, page, `name="action" value="accept"`)
 }
 
 func TestFormBounds_MatchTheDocumentedValues(t *testing.T) {
@@ -274,7 +274,10 @@ func TestProfileDelete_FormAtTheBoundIsAcceptedAndOneByteOverIsBadRequest(t *tes
 	h, store, _ := newRecordingHarness(t, recordedText)
 	anna := addProfile(t, store, "Anna")
 	path := profilesPath + "/" + anna.ID + "/delete"
-	pad := func(size int) string { return "pad=" + strings.Repeat("p", size-len("pad=")) }
+	pad := func(size int) string {
+		const prefix = "confirm=true&pad="
+		return prefix + strings.Repeat("p", size-len(prefix))
+	}
 
 	over := postRecordingForm(t, h, path, pad(profileFormLimit+1))
 	assert.Equal(t, http.StatusBadRequest, over.StatusCode)
@@ -296,7 +299,7 @@ func TestProfileRoutes_AStoreThatCannotWriteIsServerError(t *testing.T) {
 	for route, post := range map[string]formPost{
 		"add":    {profilesPath, "name=Ben"},
 		"rename": {profilesPath + "/" + anna.ID + "/rename", "name=Annabel"},
-		"delete": {profilesPath + "/" + anna.ID + "/delete", ""},
+		"delete": {profilesPath + "/" + anna.ID + "/delete", "confirm=true"},
 	} {
 		resp := postRecordingForm(t, h, post.path, post.body)
 

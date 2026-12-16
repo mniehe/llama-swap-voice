@@ -11,7 +11,7 @@ import (
 func reviewEditOf(form url.Values) (recordings.Edit, error) {
 	for key, values := range form {
 		switch key {
-		case "revision", "action", "correctText", "profile", "verdict", "confirm":
+		case "revision", "action", "correctText", "profile", "verdict", "confirm", "pad":
 		default:
 			return recordings.Edit{}, fmt.Errorf("unknown field %s", key)
 		}
@@ -53,7 +53,7 @@ func reviewEditOf(form url.Values) (recordings.Edit, error) {
 	}
 	// Refuse unrelated fields rather than silently discarding another intent.
 	for key := range form {
-		allowed := key == "revision" || key == "action" ||
+		allowed := key == "revision" || key == "action" || key == "pad" ||
 			key == "correctText" && (action == "correct" || action == "add-speaker" && form.Get("verdict") == "correct") ||
 			key == "profile" && (action == "add-speaker" || action == "remove-speaker") ||
 			key == "verdict" && action == "add-speaker" || key == "confirm" && action == "mark-nonspeech"
