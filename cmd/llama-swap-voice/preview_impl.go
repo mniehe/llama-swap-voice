@@ -1,3 +1,5 @@
+//go:build preview
+
 package main
 
 import (
@@ -8,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,13 +17,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mniehe/llama-swap-voice/cmd/voice-preview/seed"
-	"github.com/mniehe/llama-swap-voice/internal/openai"
-	"github.com/mniehe/llama-swap-voice/internal/pipeline"
+	seed "github.com/mniehe/llama-swap-voice/internal/preview"
 	"github.com/mniehe/llama-swap-voice/internal/recordings"
 )
 
 const listenAddress = "127.0.0.1:18080"
+
+var previewActive bool
+
+func activatePreview() { previewActive = true }
 
 func checkedSession(root, capability string) (string, error) {
 	if root == "" || capability == "" || !filepath.IsAbs(root) {
@@ -81,58 +84,103 @@ func chooseSeed(value string) (int64, error) {
 	return n, nil
 }
 
-func run() error {
-	root, capability := os.Getenv("VOICE_PREVIEW_ROOT"), os.Getenv("VOICE_PREVIEW_CAPABILITY")
-	dir, err := checkedSession(root, capability)
+func previewDefaults() (ServiceConfig, bool, error) {
+	root := os.Getenv("VOICE_PREVIEW_ROOT")
+	dir, err := checkedSession(root, os.Getenv("VOICE_PREVIEW_CAPABILITY"))
 	if err != nil {
+		return ServiceConfig{}, true, err
+	}
+	marker, err := os.Lstat(filepath.Join(root, "seeded"))
+	if err != nil || !marker.Mode().IsRegular() || marker.Mode().Perm() != 0o600 {
+		return ServiceConfig{}, true, errors.New("preview session is not seeded")
+	}
+	voiceDir := filepath.Join(root, "voices")
+	info, err := os.Lstat(voiceDir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return ServiceConfig{}, true, errors.New("preview voices directory is not private")
+	}
+	entries, err := os.ReadDir(voiceDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "preview.wav" || !entries[0].Type().IsRegular() {
+		return ServiceConfig{}, true, errors.New("invalid preview voice")
+	}
+	cfg := defaultConfig
+	cfg.Host, cfg.Port = "127.0.0.1", 18080
+	cfg.Voices.Dir, cfg.Voices.Default = filepath.Join(root, "voices"), "preview"
+	cfg.Recordings.Enable, cfg.Recordings.Dir = true, dir
+	return cfg, true, nil
+}
+
+func previewPrepare(args []string) (bool, error) {
+	if len(args) != 1 || (args[0] != "seed" && args[0] != "check") {
+		return false, nil
+	}
+	root := os.Getenv("VOICE_PREVIEW_ROOT")
+	dir, err := checkedSession(root, os.Getenv("VOICE_PREVIEW_CAPABILITY"))
+	if err != nil {
+		return true, err
+	}
+	if args[0] == "check" {
+		return true, nil
+	}
+	if _, statErr := os.Lstat(filepath.Join(root, "seeded")); !errors.Is(statErr, os.ErrNotExist) {
+		return true, errors.New("preview session already seeded or ambiguous")
+	}
+	marker, err := os.OpenFile(filepath.Join(root, "seeding"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return true, fmt.Errorf("claim preview seed: %w", err)
+	}
+	if err = marker.Close(); err != nil {
+		return true, fmt.Errorf("close seed marker: %w", err)
+	}
+	seedValue, err := chooseSeed(os.Getenv("VOICE_PREVIEW_SEED"))
+	if err != nil {
+		return true, err
+	}
+	voiceDir := filepath.Join(root, "voices")
+	if err = os.Mkdir(voiceDir, 0o700); err != nil {
+		return true, fmt.Errorf("create preview voices: %w", err)
+	}
+	wav, err := seed.Tone(1000, 440)
+	if err != nil {
+		return true, err
+	}
+	if err = os.WriteFile(filepath.Join(voiceDir, "preview.wav"), wav, 0o600); err != nil {
+		return true, fmt.Errorf("write preview voice: %w", err)
+	}
+	if _, err = seed.Create(dir, time.Now(), seedValue); err != nil {
+		return true, fmt.Errorf("seed preview: %w", err)
+	}
+	if err = os.Rename(filepath.Join(root, "seeding"), filepath.Join(root, "seeded")); err != nil {
+		return true, fmt.Errorf("publish preview seed: %w", err)
+	}
+	fmt.Printf("Preview seed: %d\n", seedValue)
+	return true, nil
+}
+
+func previewBound(bindErr error) error {
+	if !previewActive {
+		return bindErr
+	}
+	root := os.Getenv("VOICE_PREVIEW_ROOT")
+	if _, err := checkedSession(root, os.Getenv("VOICE_PREVIEW_CAPABILITY")); err != nil {
 		return err
 	}
-	if len(os.Args) == 2 && os.Args[1] == "check" {
-		return nil
-	}
-	if len(os.Args) == 2 && os.Args[1] == "seed" {
-		seedValue, seedErr := chooseSeed(os.Getenv("VOICE_PREVIEW_SEED"))
-		if seedErr != nil {
-			return seedErr
-		}
-		if _, err = seed.Create(dir, time.Now(), seedValue); err != nil {
-			return fmt.Errorf("seed preview: %w", err)
-		}
-		fmt.Printf("Preview seed: %d\n", seedValue)
-		return nil
-	}
-	store, err := openSession(root, capability)
-	if err != nil {
-		return err
-	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	pipe, err := pipeline.New(&pipeline.Config{}, nil, log)
-	if err != nil {
-		return fmt.Errorf("create preview pipeline: %w", err)
-	}
-	var version [16]byte
-	if _, err = rand.Read(version[:]); err != nil {
-		return fmt.Errorf("generate reload version: %w", err)
-	}
-	handler := previewHandler(openai.New(pipe, log, openai.WithRecordings(store, nil)).Handler(), hex.EncodeToString(version[:]))
-	listener, err := net.Listen("tcp", listenAddress)
-	if err != nil {
-		listenErr := fmt.Errorf("listen on loopback: %w", err)
+	if bindErr != nil {
 		if _, statErr := os.Lstat(filepath.Join(root, "ready")); errors.Is(statErr, os.ErrNotExist) {
 			failedPath := filepath.Join(root, "failed.tmp")
 			failed, createErr := os.OpenFile(failedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 			if createErr != nil {
-				return errors.Join(listenErr, fmt.Errorf("record startup failure: %w", createErr))
+				return errors.Join(bindErr, fmt.Errorf("record startup failure: %w", createErr))
 			}
-			_, writeErr := failed.WriteString(listenErr.Error())
+			_, writeErr := failed.WriteString(bindErr.Error())
 			if markerErr := errors.Join(writeErr, failed.Close()); markerErr != nil {
-				return errors.Join(listenErr, fmt.Errorf("write startup failure: %w", markerErr))
+				return errors.Join(bindErr, fmt.Errorf("write startup failure: %w", markerErr))
 			}
 			if renameErr := os.Rename(failedPath, filepath.Join(root, "failed")); renameErr != nil {
-				return errors.Join(listenErr, fmt.Errorf("publish startup failure: %w", renameErr))
+				return errors.Join(bindErr, fmt.Errorf("publish startup failure: %w", renameErr))
 			}
 		}
-		return listenErr
+		return bindErr
 	}
 	ready, err := os.OpenFile(filepath.Join(root, "ready"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -143,18 +191,18 @@ func run() error {
 		return fmt.Errorf("write readiness marker: %w", err)
 	}
 	fmt.Printf("Review: http://%s/recordings/review\nLibrary: http://%s/recordings\n", listenAddress, listenAddress)
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	if err = server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serve preview: %w", err)
-	}
 	return nil
 }
 
-func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+func previewHTTPHandler(next http.Handler) (http.Handler, error) {
+	if !previewActive {
+		return next, nil
 	}
+	var version [16]byte
+	if _, err := rand.Read(version[:]); err != nil {
+		return nil, fmt.Errorf("generate reload version: %w", err)
+	}
+	return previewHandler(next, hex.EncodeToString(version[:])), nil
 }
 
 const reloadScript = `<script>(()=>{const v=%s;setInterval(async()=>{try{let r=await fetch('/__preview_version',{cache:'no-store'});if(r.ok&&await r.text()!==v)location.reload()}catch{}} ,1000)})();</script>`
@@ -169,7 +217,6 @@ func (w *pageWriter) Write(b []byte) (int, error) {
 	w.html = strings.HasPrefix(w.Header().Get("Content-Type"), "text/html")
 	return w.ResponseWriter.Write(b)
 }
-
 func previewHandler(next http.Handler, version string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/__preview_version" {

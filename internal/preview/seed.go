@@ -1,4 +1,6 @@
-package seed
+//go:build preview
+
+package preview
 
 import (
 	"encoding/binary"
@@ -49,7 +51,7 @@ func Create(dir string, now time.Time, seedValue int64) (*recordings.Store, erro
 	rng := rand.New(rand.NewSource(seedValue)) //nolint:gosec // Synthetic preview data needs no cryptographic randomness.
 	for i := range recordingCount {
 		clock = now.UTC().Truncate(time.Second).Add(-time.Duration(i) * time.Hour)
-		wav, wavErr := tone(500+(i%5)*500+rng.Intn(250), 220+rng.Intn(500))
+		wav, wavErr := Tone(500+(i%5)*500+rng.Intn(250), 220+rng.Intn(500))
 		if wavErr != nil {
 			return nil, wavErr
 		}
@@ -93,7 +95,8 @@ func Create(dir string, now time.Time, seedValue int64) (*recordings.Store, erro
 	return store, nil
 }
 
-func tone(milliseconds, frequency int) ([]byte, error) {
+// Tone creates a synthetic WAV at the requested duration and frequency.
+func Tone(milliseconds, frequency int) ([]byte, error) {
 	const rate = 16000
 	samples := rate * milliseconds / 1000
 	header, err := audio.WAVHeader(rate, 2, 1, samples*2)

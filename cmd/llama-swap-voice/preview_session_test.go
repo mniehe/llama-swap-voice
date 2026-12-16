@@ -1,3 +1,5 @@
+//go:build preview
+
 package main
 
 import (
@@ -6,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mniehe/llama-swap-voice/cmd/voice-preview/seed"
+	seed "github.com/mniehe/llama-swap-voice/internal/preview"
 )
 
 func TestSessionRejectsUnownedPaths(t *testing.T) {

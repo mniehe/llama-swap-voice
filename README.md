@@ -484,7 +484,8 @@ VOICE_PREVIEW_SEED=42 nix develop -c preview
 The preview generates tones and synthetic transcripts; it does not open the
 service's configured recordings or voices. Recording IDs and timestamps are new
 on each run.
-Air rebuilds the preview when source files change and the browser reloads.
+Air builds the normal service entry point with the `preview` build tag. It
+rebuilds the preview when source files change and the browser reloads.
 Edits remain in the private temporary archive until the preview exits. Each
 new run creates a fresh archive. A normal exit, including Ctrl+C, removes it;
 a forced termination or machine failure can leave the temporary directory

@@ -29,7 +29,7 @@
       export VOICE_PREVIEW_CAPABILITY
       printf %s "$VOICE_PREVIEW_CAPABILITY" > "$session/capability"
       mkdir "$session/archive"
-      go run ./cmd/voice-preview seed
+      go run -tags preview ./cmd/llama-swap-voice seed
       air &
       air_pid=$!
       for ((attempt=0; attempt<600; attempt++)); do

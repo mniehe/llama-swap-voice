@@ -1,4 +1,6 @@
-package seed
+//go:build preview
+
+package preview
 
 import (
 	"io"
