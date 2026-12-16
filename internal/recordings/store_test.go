@@ -115,14 +115,25 @@ func readMetadata(t *testing.T, path string) fileFields {
 		fileFields
 		Version    json.RawMessage `json:"version"`
 		Generation json.RawMessage `json:"revision"`
+		Validation json.RawMessage `json:"validation"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	require.NoError(t, decoder.Decode(&envelope))
 	if envelope.Version == nil {
 		require.Nil(t, envelope.Generation)
+		require.Nil(t, envelope.Validation)
 	} else {
-		require.JSONEq(t, `1`, string(envelope.Version))
+		var version int
+		require.NoError(t, json.Unmarshal(envelope.Version, &version))
+		require.Contains(t, []int{1, 2}, version)
+		if version == 2 {
+			var validation Validation
+			require.NoError(t, json.Unmarshal(envelope.Validation, &validation))
+			require.Equal(t, validation == Corrected, envelope.TranscriptionError)
+		} else {
+			require.Nil(t, envelope.Validation)
+		}
 		var generation string
 		require.NoError(t, json.Unmarshal(envelope.Generation, &generation))
 		require.Regexp(t, `^[0-9a-f]{64}$`, generation)

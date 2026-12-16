@@ -273,7 +273,7 @@ was sent to the ASR model as Ogg Opus (16 kHz mono, 32 kbps, about 14 MB an
 hour), and `<id>.json`:
 
 ```json
-{"version":1,"revision":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","at":"2026-11-25T15:30:00.123456789Z","durationMs":2140,"source":"wyoming","transcript":"Turn of the kitten lights.","keep":true,"transcriptionError":true,"correctText":"Turn off the kitchen lights.","profiles":["3f9a1c0b7d2e4a65"]}
+{"version":2,"revision":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","at":"2026-11-25T15:30:00.123456789Z","durationMs":2140,"source":"wyoming","transcript":"Turn of the kitten lights.","keep":true,"transcriptionError":true,"correctText":"Turn off the kitchen lights.","profiles":["3f9a1c0b7d2e4a65"],"validation":"corrected"}
 ```
 
 `source` is `openai` for the HTTP API and `wyoming` for the Wyoming
@@ -282,26 +282,51 @@ transcription finished and the recording was queued, not when it was saved.
 The id is that time to the second and a random suffix, such as
 `20261125T153000Z-1a2b3c4d`.
 
-The current format has `version` 1 and a randomly generated `revision` that
-changes on each metadata write. An older file without these fields is read
-without rewriting it; a later edit writes the current format. Unsupported or
-malformed versions are left on disk rather than read as older files.
+The current format has `version` 2 and a randomly generated `revision` that
+changes on each metadata write. A restart keeps the revision, so a page
+loaded before it still names the current state until the next successful
+write. An older file, with `version` 1 or with neither field, is read
+without rewriting it; its next metadata write, of any kind, writes the
+current format. Unsupported or malformed versions are left on disk rather
+than read as older files.
 
-`transcriptionError`, `correctText` and `profiles` hold the review you save
-on the recording's page. `transcriptionError` is `true` when the transcript
-is wrong. In legacy files without a version, a flagged recording is treated
-as kept even if `keep` is `false`. In the current format `keep` is independent
-of the flag: an internal revision-checked release can make a corrected
-recording temporary without dropping its correction, including after a
-restart. The existing unversioned page and forms do not expose that release:
-they still keep flagged recordings and refuse a keep-only release while the
-flag remains set. `correctText` is what was said, at most 16 KiB with each
-line break stored as one LF, and is empty when the flag is off. With the flag on,
-an empty `correctText` means the recogniser wrote text when nobody spoke.
-`profiles` holds the ids of the recording's speakers. `transcript` always
-holds what the recogniser returned; a review never changes it. A `.json`
-written before these fields existed lacks them and reads as not flagged,
-with no correct text and no speakers.
+`validation`, `transcriptionError`, `correctText` and `profiles` hold the
+review of the recording. `validation` is `unverified` until someone judges
+the transcript, `accepted` when the transcript is what was said, and
+`corrected` when it is wrong and `correctText` is what was said.
+`transcriptionError` is `true` exactly when `validation` is `corrected`, and
+`correctText` is empty unless it is; a file that breaks either rule is not
+read. `correctText` is at most 16 KiB, with each line break stored as one
+LF. A recording is non-speech, meaning nobody spoke, when its expected text
+is empty and validated: `accepted` with an empty `transcript`, or
+`corrected` with an empty `correctText`. An empty `transcript` that nobody
+has judged stays `unverified`. `profiles` holds the ids of the recording's
+speakers. `transcript` always holds what the recogniser returned; a review
+never changes it. Older files have no `validation`: a flagged file reads as
+`corrected` and any other as `unverified`. A `.json` written before the
+review fields existed lacks them and reads as unverified, with no correct
+text and no speakers. Speakers that an older release saved on a non-speech
+recording stay through every other change, until someone removes them or
+confirms a non-speech verdict that clears them.
+
+A revision-checked review edit, which the service's code offers but the
+recordings page does not yet use, carries a verdict, speaker changes or
+both, and keeps the recording. It adds a speaker only to a validated
+recording that is not non-speech, and it removes a recording's speakers
+when it marks the recording as non-speech, only if the edit confirms that.
+The existing form keeps its behaviour: it assigns speakers whatever the
+validation, a flag sets `corrected`, clearing the flag sets `unverified`,
+and it leaves an `accepted` recording accepted.
+
+In legacy files without a version, a flagged recording is treated as kept
+even if `keep` is `false`. From `version` 1 on, `keep` is
+independent of the review: a revision-checked release makes a reviewed
+recording temporary without dropping its review, including after a
+restart, and the recording then expires 7 days after `at`, as if it had
+never been kept. The existing unversioned page and forms do not expose that
+release: they still keep flagged recordings and refuse a keep-only release
+while the flag remains set. Renaming or deleting a profile never changes a
+recording's `keep`, `at` or `revision`.
 
 The speaker profiles live in one more file in the directory,
 `profiles.json`, which the service writes when you first add a profile:
@@ -328,13 +353,18 @@ ignoring case. `{"profiles":[]}` is valid. Mend or delete the file to start
 it again; deleting it removes every profile from every recording.
 `profiles.json` counts toward the cap.
 
-Rolling back to a release without the review loses it: an older release
-reads these files, but when it rewrites one, for a change of its keep mark,
-it drops the review fields. A recording that was flagged then keeps only its
-`keep`. A release predating versioned metadata also discards its revision on
-a metadata rewrite and treats flagged files as kept, even if a newer release
-had made one temporary. An older release leaves `profiles.json` alone and
-does not count it toward the cap.
+Rolling back reads these files in one of two ways. A release that reads
+`version` 1 skips each `version` 2 pair as unsupported: it neither lists nor
+deletes it, and still counts its bytes toward the cap. Such a pair returns
+unchanged when the newer release runs again. A release predating versioned
+metadata reads a `version` 2 file as legacy and ignores `validation`; when
+it rewrites the file, for a change of its keep mark, it drops `version`,
+`revision` and `validation`. An acceptance is then lost, and a corrected
+recording is treated as kept again, even if a newer release had released
+it. A release older still, without the review fields, also drops
+`transcriptionError`, `correctText` and `profiles` on that rewrite, so the
+recording keeps only its `keep`. A release before the profiles leaves
+`profiles.json` alone and does not count it toward the cap.
 
 The service deletes recordings that are not kept and are older than 7 days,
 once when it starts and then every hour. The two files of all recordings

@@ -153,7 +153,7 @@ func TestRevision_DeletedProfile_DoesNotChangeRevisionOrReturn(t *testing.T) {
 }
 
 func TestRevision_UnsupportedFormat_IsProtectedAndUnchanged(t *testing.T) {
-	for _, field := range []string{`"version":2`, `"version":null`, `"revision":"orphan"`, `"version":1,"revision":"bad"`} {
+	for _, field := range []string{`"version":2`, `"version":null`, `"revision":"orphan"`, `"version":1,"revision":"bad"`, `"version":3,"revision":"` + strings.Repeat("a", 64) + `"`} {
 		t.Run(field, func(t *testing.T) {
 			dir := t.TempDir()
 			data := []byte(fmt.Sprintf(`{"at":"2026-11-25T12:00:00Z","keep":false,%s}`, field))
@@ -190,7 +190,7 @@ func TestRevision_LegacyUpgradeAtCap_UsesRealGrowthWithoutEviction(t *testing.T)
 				assert.True(t, snapshot(t, s, plantedCorruptID).Recording.Keep)
 				var fields map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(fileBytes(t, metadataPath(dir, plantedCorruptID)), &fields))
-				assert.JSONEq(t, `1`, string(fields["version"]))
+				assert.JSONEq(t, `2`, string(fields["version"]))
 			} else {
 				require.ErrorIs(t, err, ErrFull)
 				assert.Equal(t, legacy, fileBytes(t, metadataPath(dir, plantedCorruptID)))
@@ -226,7 +226,7 @@ func TestRevision_NewEncoding_PersistsAndChangesForIdenticalWrite(t *testing.T) 
 	assert.ErrorIs(t, reopened.SetKeepIfRevision(rec.ID, first.Revision, true), ErrConflict)
 	var fields map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &fields))
-	assert.JSONEq(t, `1`, string(fields["version"]))
+	assert.JSONEq(t, `2`, string(fields["version"]))
 	var generation string
 	require.NoError(t, json.Unmarshal(fields["revision"], &generation))
 	assert.Regexp(t, `^[0-9a-f]{64}$`, generation)
@@ -261,8 +261,8 @@ func TestRevision_CurrentRelease_ExactCapAndNoEviction(t *testing.T) {
 func TestRevision_MetadataBound_AtLimitAcceptedAndGrowthRejected(t *testing.T) {
 	const limit = 7 << 20
 	dir := t.TempDir()
-	prefix := `{"version":1,"revision":"` + strings.Repeat("a", 64) + `","at":"2026-11-25T12:00:00Z","durationMs":500,"source":"openai","transcript":"`
-	suffix := `","keep":true,"transcriptionError":false,"correctText":"","profiles":[]}`
+	prefix := `{"version":2,"revision":"` + strings.Repeat("a", 64) + `","at":"2026-11-25T12:00:00Z","durationMs":500,"source":"openai","transcript":"`
+	suffix := `","keep":true,"transcriptionError":false,"correctText":"","profiles":[],"validation":"unverified"}`
 	data := []byte(prefix + strings.Repeat("x", limit-len(prefix)-len(suffix)) + suffix)
 	require.Len(t, data, limit)
 	plantPair(t, dir, plantedCorruptID, data)
