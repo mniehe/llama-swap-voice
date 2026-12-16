@@ -227,15 +227,15 @@ func TestAnnotateIfRevision_CompetingEditsOneWins(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	won := -1
+	won, wins := -1, 0
 	for i, err := range results {
 		if err == nil {
-			won = i
+			won, wins = i, wins+1
 			continue
 		}
 		require.ErrorIs(t, err, ErrConflict)
 	}
-	require.GreaterOrEqual(t, won, 0, "one edit wins")
+	require.Equal(t, 1, wins, "exactly one edit wins")
 	want := map[int]Validation{0: Accepted, 1: Corrected}
 	assert.Equal(t, want[won], snapshot(t, s, rec.ID).Recording.Validation)
 }
