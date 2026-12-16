@@ -96,6 +96,11 @@ type Recording struct {
 	CorrectText string
 	// Profiles are the speakers the recording is assigned to.
 	Profiles []Profile
+	// Validation is what a reviewer said of the transcript; TranscriptionError
+	// is set exactly when it is Corrected.
+	Validation Validation
+	// NonSpeech marks a validated empty expected text: nobody spoke.
+	NonSpeech bool
 }
 
 // Annotation is an operator's edit of a recording. The transcript itself is
@@ -115,14 +120,15 @@ type metadata struct {
 	Version            int    `json:"version,omitempty"`
 	Generation         string `json:"revision,omitempty"`
 	revision           string
-	At                 time.Time `json:"at"`
-	DurationMs         int64     `json:"durationMs"`
-	Source             string    `json:"source"`
-	Transcript         string    `json:"transcript"`
-	Keep               bool      `json:"keep"`
-	TranscriptionError bool      `json:"transcriptionError"`
-	CorrectText        string    `json:"correctText"`
-	Profiles           []string  `json:"profiles"`
+	At                 time.Time  `json:"at"`
+	DurationMs         int64      `json:"durationMs"`
+	Source             string     `json:"source"`
+	Transcript         string     `json:"transcript"`
+	Keep               bool       `json:"keep"`
+	TranscriptionError bool       `json:"transcriptionError"`
+	CorrectText        string     `json:"correctText"`
+	Profiles           []string   `json:"profiles"`
+	Validation         Validation `json:"validation"`
 }
 
 // storedMetadata is metadata as read back. Its pointers tell a missing or
@@ -140,6 +146,7 @@ type storedMetadata struct {
 	TranscriptionError bool            `json:"transcriptionError"`
 	CorrectText        string          `json:"correctText"`
 	Profiles           []string        `json:"profiles"`
+	Validation         *Validation     `json:"validation"`
 }
 
 // indexed is what the store remembers of a complete recording, everything
@@ -659,6 +666,7 @@ func (s *Store) recording(rec *indexed) (Recording, error) {
 // recordingOf describes rec without its transcript or correct text, which
 // each caller fills as it needs. The caller holds mu.
 func (s *Store) recordingOf(rec *indexed, meta *metadata) Recording {
+	current := meta.review()
 	return Recording{
 		ID:                 rec.id,
 		At:                 rec.at,
@@ -667,6 +675,8 @@ func (s *Store) recordingOf(rec *indexed, meta *metadata) Recording {
 		Keep:               rec.keep,
 		TranscriptionError: meta.TranscriptionError,
 		Profiles:           s.resolve(meta.Profiles),
+		Validation:         meta.Validation,
+		NonSpeech:          current.nonSpeech(),
 	}
 }
 
@@ -782,8 +792,9 @@ func (s *Store) Recording(id string) (Recording, error) {
 }
 
 // Annotate saves edit on the recording id and leaves its transcript as it
-// is. A transcription error keeps the recording whatever edit.Keep says, and
-// without one the correct text is dropped. A correct text over
+// is. A transcription error keeps the recording whatever edit.Keep says and
+// makes it Corrected. Without one the correct text is dropped, a Corrected
+// recording becomes Unverified, and any other validation stays as it is. A correct text over
 // MaxCorrectTextBytes or not valid UTF-8, or a profile id that names no
 // profile, is ErrInvalid. An edit that grows the metadata past the cap is
 // ErrFull; it never evicts a recording to make room.
@@ -813,10 +824,7 @@ func (s *Store) Annotate(id string, edit Annotation) error {
 		return err
 	}
 
-	meta.Keep = edit.Keep || edit.TranscriptionError
-	meta.Profiles = profiles
-	meta.TranscriptionError = edit.TranscriptionError
-	meta.CorrectText = edit.CorrectText
+	meta.setReview(edit.apply(meta.review(), profiles))
 	return s.rewrite(rec, &meta)
 }
 
@@ -875,6 +883,7 @@ func (s *Store) rewrite(rec *indexed, meta *metadata) error {
 
 	rec.keep = meta.Keep
 	rec.jsonBytes = int64(len(data))
+	meta.revision = metadataRevision(rec.id, meta.Version, meta.Generation, data)
 	return nil
 }
 
@@ -1016,8 +1025,10 @@ func (s *Store) unlink(name string, size int64) error {
 
 // readMetadata reads the metadata of id through maxMetadataBytes. A file
 // that cannot be read once open, is too long, does not decode, or lacks a
-// boolean keep or a time is errUnusable; one that cannot be opened is not. A
-// legacy file flagged with a transcription error reads as kept.
+// boolean keep or a time, or whose review fields disagree is errUnusable; one
+// that cannot be opened is not. A legacy file flagged with a transcription
+// error reads as kept, and a file older than version 2 takes its validation
+// from that flag.
 func (s *Store) readMetadata(id string) (metadata, error) {
 	file, err := os.Open(filepath.Join(s.dir, id+jsonSuffix))
 	if err != nil {
@@ -1047,17 +1058,29 @@ func (s *Store) readMetadata(id string) (metadata, error) {
 	if versionErr != nil {
 		return metadata{}, fmt.Errorf("%w: %s: %w", errUnusable, id, versionErr)
 	}
-	revision := metadataRevision(id, version, generation, data)
+
+	validation, reviewErr := storedValidation(version, &stored)
+	if reviewErr != nil {
+		return metadata{}, fmt.Errorf("%w: %s: %w", errUnusable, id, reviewErr)
+	}
+
+	correctText := stored.CorrectText
+	if validation != Corrected {
+		correctText = ""
+	}
+
 	return metadata{
-		Version: version, Generation: generation, revision: revision,
+		Version: version, Generation: generation,
+		revision:   metadataRevision(id, version, generation, data),
 		At:         *stored.At,
 		DurationMs: stored.DurationMs,
 		Source:     stored.Source,
 		Transcript: stored.Transcript,
 		// Legacy flagged recordings remain protected until explicitly released.
 		Keep:               *stored.Keep || (version == 0 && stored.TranscriptionError),
-		TranscriptionError: stored.TranscriptionError,
-		CorrectText:        stored.CorrectText,
+		TranscriptionError: validation == Corrected,
+		CorrectText:        correctText,
 		Profiles:           stored.Profiles,
+		Validation:         validation,
 	}, nil
 }
