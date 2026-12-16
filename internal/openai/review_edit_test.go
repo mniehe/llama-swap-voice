@@ -3,8 +3,11 @@ package openai
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mniehe/llama-swap-voice/internal/recordings"
 
@@ -17,6 +20,62 @@ func reviewToken(t *testing.T, store *recordings.Store, id string) string {
 	snap, err := store.Snapshot(id)
 	require.NoError(t, err)
 	return snap.Revision
+}
+
+func TestReviewKeep_RejectsOtherIntent(t *testing.T) {
+	dir := t.TempDir()
+	id := plantRecordings(t, dir, 1)[0]
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	token := reviewToken(t, store, id)
+	resp := postRecordingForm(t, h, recordingsPath+"/"+id+"/keep", "keep=true&action=accept&revision="+token)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	snap, err := store.Snapshot(id)
+	require.NoError(t, err)
+	assert.False(t, snap.Recording.Keep)
+	assert.Equal(t, token, snap.Revision)
+}
+
+func TestReviewProfiles_ManagementPreservesRecording(t *testing.T) {
+	dir := t.TempDir()
+	ids := plantRecordings(t, dir, 1)
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	id := ids[0]
+	require.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, profilesPath, "name=Anna").StatusCode)
+	profile := store.Profiles()[0]
+	require.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, recordingsPath+"/"+id, "action=add-speaker&verdict=accept&profile="+profile.ID+"&revision="+reviewToken(t, store, id)).StatusCode)
+	before, err := store.Snapshot(id)
+	require.NoError(t, err)
+	audio, err := os.ReadFile(filepath.Join(dir, id+".opus"))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, profilesPath+"/"+profile.ID+"/rename", "name=Annabel").StatusCode)
+	require.Equal(t, http.StatusSeeOther, postRecordingForm(t, h, profilesPath+"/"+profile.ID+"/delete", "confirm=true").StatusCode)
+	after, err := store.Snapshot(id)
+	require.NoError(t, err)
+	gotAudio, err := os.ReadFile(filepath.Join(dir, id+".opus"))
+	require.NoError(t, err)
+	assert.Equal(t, audio, gotAudio)
+	assert.Equal(t, before.Recording.At, after.Recording.At)
+	assert.Equal(t, before.Recording.Keep, after.Recording.Keep)
+	assert.Equal(t, before.Revision, after.Revision)
+	assert.Equal(t, before.Recording.Transcript, after.Recording.Transcript)
+	assert.Empty(t, after.Recording.Profiles)
+}
+
+func TestReviewEdit_ExpiredTargetReturnsNotFound(t *testing.T) {
+	dir := t.TempDir()
+	id := plantRecordings(t, dir, 1)[0]
+	store, err := recordings.Open(dir, func() time.Time { return clockStart.Add(8 * 24 * time.Hour) }, discardLogger())
+	require.NoError(t, err)
+	h := newHarness(t, serveTranscript(t, recordedText))
+	h.service = New(h.pipeline, discardLogger(), WithRecordings(store, nil))
+	h.server.Config.Handler = h.service.Handler()
+	for _, path := range []string{recordingsPath + "/" + id, recordingsPath + "/" + id + "/keep"} {
+		body := "action=accept&revision=old"
+		if strings.HasSuffix(path, "/keep") {
+			body = "keep=true&revision=old"
+		}
+		assert.Equal(t, http.StatusNotFound, postRecordingForm(t, h, path, body).StatusCode)
+	}
 }
 
 func TestReviewEdit_EmptyOriginalNeedsExplicitNonSpeech(t *testing.T) {

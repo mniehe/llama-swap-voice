@@ -643,6 +643,12 @@ func (s *Server) handleRecordingKeep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for key, values := range r.PostForm {
+		if (key != keepFieldName && key != "revision" && key != "pad") || len(values) != 1 {
+			s.writeError(w, http.StatusBadRequest, fmt.Errorf("invalid keep field %s", key))
+			return
+		}
+	}
 	values := r.PostForm[keepFieldName]
 	if len(values) != 1 {
 		s.writeError(w, http.StatusBadRequest, fmt.Errorf("give %s exactly once, got %d values", keepFieldName, len(values)))
