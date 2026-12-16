@@ -351,13 +351,25 @@ func (s *Server) handleRecordingEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	edit, err := annotationOf(r.PostForm)
+	revision, err := singleField(r.PostForm, "revision")
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, err)
 		return
 	}
-
-	if err := s.recordings.Annotate(id, edit); err != nil {
+	if revision == "" {
+		if _, readErr := s.recordings.Snapshot(id); readErr != nil {
+			s.recordingFailure(w, r, readErr)
+		} else {
+			s.recordingFailure(w, r, recordings.ErrConflict)
+		}
+		return
+	}
+	edit, err := reviewEditOf(r.PostForm)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if _, err := s.recordings.AnnotateIfRevision(id, revision, &edit); err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
