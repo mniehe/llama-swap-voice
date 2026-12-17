@@ -71,12 +71,17 @@ The synthetic browser fixture runs the production editor with controlled request
 
 ```sh
 profile=$(mktemp -d)
-chromium --headless --no-sandbox --disable-gpu --allow-file-access-from-files \
+status=1
+if chromium --headless --no-sandbox --disable-gpu --allow-file-access-from-files \
   --user-data-dir="$profile" --virtual-time-budget=7000 --dump-dom \
-  "file://$PWD/internal/openai/testdata/review-autosave.html" >"$profile/result.html"
+  "file://$PWD/internal/openai/testdata/review-autosave.html" >"$profile/result.html" &&
+  grep -q 'PASS retry uses a new request identity' "$profile/result.html" &&
+  ! grep -Eq '(FAIL|ERROR|RUNNING)' "$profile/result.html"; then
+  status=0
+fi
 grep -A9 '<pre id="result">' "$profile/result.html"
-! grep -Eq '(FAIL|ERROR|RUNNING)' "$profile/result.html"
 rm -rf "$profile"
+test "$status" -eq 0
 ```
 
 The fixture reports each assertion in the `result` element. A `FAIL`, `ERROR` or `RUNNING` result means the test did not pass.
