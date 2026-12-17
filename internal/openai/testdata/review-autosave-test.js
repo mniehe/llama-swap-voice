@@ -1,7 +1,7 @@
 // Synthetic browser test for the production editor. No requests leave the page.
 const reviewResults = [];
 const originalMarkup = document.querySelector('.record').outerHTML;
-let revisionNumber = 0, replyToReplay, replay = false, hold = false, release;
+let revisionNumber = 0, replyToReplay, replay = false, hold = false, release, serverText = 'synthetic original';
 const requestIDs = [];
 const waits = ms => new Promise(resolve => setTimeout(resolve, ms));
 const verify = (ok, name) => reviewResults.push((ok ? 'PASS ' : 'FAIL ') + name);
@@ -11,6 +11,7 @@ window.fetch = async (_path, options) => {
   if (hold) await new Promise(resolve => { release = resolve; });
   if (replay) { replay = false; return new Response(JSON.stringify(replyToReplay), {status: 200}); }
   const body = new URLSearchParams(options.body);
+  serverText = body.get('correctText') || serverText;
   const newRevision = 'revision-' + (++revisionNumber);
   const container = document.createElement('div'); container.innerHTML = originalMarkup;
   container.querySelectorAll('input[name=revision]').forEach(input => { input.value = newRevision; input.setAttribute('value', newRevision); });
@@ -41,7 +42,7 @@ async function runReviewAutosaveTests() {
     link.dispatchEvent(navigation);
     verify(navigation.defaultPrevented, 'navigation waits for pending save');
     hold = false; release(); await waits(50);
-    verify(!status().includes('Saved.') && text.value === 'new unsaved draft', 'stale response preserves unsaved draft');
+    verify(!status().includes('Saved.') && text.value === 'new unsaved draft' && serverText === 'focus draft', 'stale response preserves unsaved draft');
     verify(status().includes('Retry'), 'stale response offers retry');
     [...document.querySelectorAll('.save-status button')].find(el => el.textContent === 'Retry').click();
     await waits(50);
