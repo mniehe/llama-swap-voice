@@ -85,7 +85,7 @@ func (s *Server) renderReview(w http.ResponseWriter, r *http.Request, rec *recor
 
 func (s *Server) handleReviewAsset(w http.ResponseWriter, r *http.Request) {
 	name := path.Base(r.URL.Path)
-	if name != "review.css" && name != "theme.js" && name != "navigation.js" && name != "htmx.min.js" {
+	if name != "review.css" && name != "theme.js" && name != "navigation.js" && name != "editor.js" && name != "htmx.min.js" {
 		s.handleNotFound(w, r)
 		return
 	}

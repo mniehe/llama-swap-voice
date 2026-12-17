@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -66,6 +67,62 @@ func TestRevision_MissingInvalidAndWrongRecording_Conflict(t *testing.T) {
 	}
 	assert.Equal(t, before, snapshot(t, s, a.ID))
 	assert.ErrorIs(t, s.SetKeepIfRevision("20261125T153000Z-00000000", before.Revision, true), ErrNotFound)
+}
+
+func TestSetKeepSnapshotIfRevision_ReturnsCommittedState(t *testing.T) {
+	s, _ := openStore(t, t.TempDir())
+	rec := save(t, s, "heard")
+	before := snapshot(t, s, rec.ID)
+	kept, err := s.SetKeepSnapshotIfRevision(rec.ID, before.Revision, true)
+	require.NoError(t, err)
+	assert.True(t, kept.Recording.Keep)
+	assert.NotEqual(t, before.Revision, kept.Revision)
+	assert.Equal(t, kept, snapshot(t, s, rec.ID))
+
+	released, err := s.SetKeepSnapshotIfRevision(rec.ID, kept.Revision, false)
+	require.NoError(t, err)
+	assert.False(t, released.Recording.Keep)
+	assert.True(t, kept.Recording.Keep, "the earlier result remains the state that was committed")
+	assert.NotEqual(t, kept.Revision, released.Revision)
+	_, err = s.SetKeepSnapshotIfRevision(rec.ID, kept.Revision, true)
+	require.ErrorIs(t, err, ErrConflict)
+}
+
+func TestSetKeep_ReturnsOwnSnapshotAfterInterveningWrite(t *testing.T) {
+	s, _ := openStore(t, t.TempDir())
+	rec := save(t, s, "synthetic")
+	initial := snapshot(t, s, rec.ID)
+	committed := make(chan struct{})
+	resume := make(chan struct{})
+	var first atomic.Bool
+	observer := func(id string) {
+		if id == rec.ID && first.CompareAndSwap(false, true) {
+			close(committed)
+			<-resume
+		}
+	}
+	keepCommitObserver.Store(&observer)
+	t.Cleanup(func() { keepCommitObserver.Store(nil) })
+	type outcome struct {
+		snap Snapshot
+		err  error
+	}
+	finished := make(chan outcome, 1)
+	go func() {
+		got, err := s.SetKeepSnapshotIfRevision(rec.ID, initial.Revision, true)
+		finished <- outcome{got, err}
+	}()
+	<-committed
+	firstSnapshot := snapshot(t, s, rec.ID)
+	second, err := s.SetKeepSnapshotIfRevision(rec.ID, firstSnapshot.Revision, false)
+	close(resume)
+	require.NoError(t, err)
+	result := <-finished
+	require.NoError(t, result.err)
+	assert.True(t, result.snap.Recording.Keep)
+	assert.Equal(t, firstSnapshot, result.snap)
+	assert.NotEqual(t, second.Revision, result.snap.Revision)
+	assert.False(t, snapshot(t, s, rec.ID).Recording.Keep)
 }
 
 func TestRevision_ABAAndRestart_StaleNeverRevives(t *testing.T) {

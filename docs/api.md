@@ -27,9 +27,9 @@ works without the `/v1` prefix. The `/recordings` paths exist only with
 | `GET /internal/readiness` | Readiness probe | 200; 503 in plain text during shutdown |
 | `GET /recordings` | The [recordings](#recordings) page, in HTML | 200, 400, 403, 500 |
 | `GET /recordings/{id}` | The page of one recording, in HTML | 200, 403, 404, 500 |
-| `POST /recordings/{id}` | Save the review of one recording | 303, 400, 403, 404, 500 |
+| `POST /recordings/{id}` | Save the review of one recording | 200 (enhanced), 303, 400, 403, 404, 409, 500, 507 |
 | `GET /recordings/{id}/audio` | One recording, as Ogg Opus | 200, 206, 304, 403, 404, 412, 416, 500 |
-| `POST /recordings/{id}/keep` | Mark a recording kept, or release it | 303, 400, 403, 404, 409, 500 |
+| `POST /recordings/{id}/keep` | Mark a recording kept, or release it | 200 (enhanced), 303, 400, 403, 404, 409, 500, 507 |
 | `GET /recordings/profiles` | The speaker profiles page, in HTML | 200, 403, 500 |
 | `POST /recordings/profiles` | Add a speaker profile | 303, 400, 403, 409, 500 |
 | `POST /recordings/profiles/{profile}/rename` | Rename a speaker profile | 303, 400, 403, 404, 409, 500 |
@@ -143,6 +143,8 @@ file at 16 KiB/s takes, and at least 10 seconds.
 `POST /recordings/{id}` accepts one explicit `action` and the displayed `revision` in an `application/x-www-form-urlencoded` form. Actions are `accept`, `correct`, `mark-nonspeech`, `clear-nonspeech`, `add-speaker` and `remove-speaker`. A correction uses `correctText`; speaker actions use one `profile`. An addition can also supply `verdict=accept` or `verdict=correct` with `correctText`, to validate and assign atomically. Marking non-speech with assigned speakers needs `confirm=true`. A correction must be non-empty UTF-8 and at most 16 KiB after CRLF and lone CR become LF. The original transcript never changes. A successful edit keeps the recording and answers 303 to `/recordings/{id}`. A malformed or ambiguous form, invalid action or value, or body over 100,928 bytes gets 400; an absent or stale revision gets 409. A missing recording gets 404 and a storage-full edit gets 507. Forms use the revision that was displayed, so an old tab cannot overwrite a newer edit.
 
 `POST /recordings/{id}/keep` takes `keep=true` or `keep=false` and the displayed `revision`, and answers 303 to `/recordings`. A malformed keep field or body over 1 KiB gets 400; a missing or stale revision gets 409. Releasing preserves validation and speakers, but the original capture time still determines expiry and the recording may be removed sooner under storage pressure.
+
+Both recording POSTs accept `X-Review-Response: json` to return 200 instead of 303 after a successful write. The JSON object holds `id`, the exact committed `revision`, `submittedRevision`, the bounded `X-Review-Request` header as `requestId`, and `html`, the rendered Review page for that snapshot. The optional request identifier is at most 128 bytes and must occur at most once. The response is `no-store`; the existing form bounds, Host and origin checks, and JSON errors still apply. A write may commit even if its response is lost, so retry with the submitted revision and handle a 409.
 
 `GET /recordings/profiles` returns the speaker profiles page, in HTML that
 needs no JavaScript, with the same headers as the list. A profile is a person
