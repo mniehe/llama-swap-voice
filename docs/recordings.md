@@ -59,14 +59,7 @@ recogniser returned; a review never changes it.
 
 ### Revision-checked review edits
 
-A revision-checked review edit, which the service's code offers but the
-recordings page does not yet use, carries a verdict, speaker changes or
-both, and keeps the recording. It adds a speaker only to a validated
-recording that is not non-speech, and it removes a recording's speakers
-when it marks the recording as non-speech, only if the edit confirms that.
-The existing form keeps its behaviour: it assigns speakers whatever the
-validation, a flag sets `corrected`, clearing the flag sets `unverified`,
-and it leaves an `accepted` recording accepted.
+The Review editor uses a revision-checked edit for each verdict or speaker change. An edit keeps the recording. Accept the original or enter a correction before assigning a speaker; the editor can combine that validation and the assignment in one edit. Mark non-speech deliberately: the confirmation explains that assigned speakers are removed and the expected text becomes empty. Removing that assessment makes the recording unverified and kept, without restoring speakers. An empty or whitespace-only correction is refused. The original transcript and audio remain unchanged. Each form carries the revision it displayed, so a stale form returns 409 instead of overwriting a newer edit.
 
 ## Keeping and releasing a recording
 
@@ -75,10 +68,7 @@ even if `keep` is `false`. From `version` 1 on, `keep` is
 independent of the review: a revision-checked release makes a reviewed
 recording temporary without dropping its review, including after a
 restart, and the recording then expires 7 days after `at`, as if it had
-never been kept. The existing unversioned page and forms do not expose that
-release: they still keep flagged recordings and refuse a keep-only release
-while the flag remains set. Renaming or deleting a profile never changes a
-recording's `keep`, `at` or `revision`.
+never been kept. Review and Library warn before release, because an old recording may expire at the next cleanup or be removed sooner under storage pressure. Renaming or deleting a profile never changes a recording's `keep`, `at` or `revision`.
 
 ## Speaker profiles
 

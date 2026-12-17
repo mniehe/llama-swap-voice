@@ -22,6 +22,15 @@ func snapshot(t *testing.T, s *Store, id string) Snapshot {
 	return got
 }
 
+func TestRevision_ListProjectsObservedRevision(t *testing.T) {
+	s, _ := openStore(t, t.TempDir())
+	rec := save(t, s, "heard")
+	rows, _, err := s.List("", 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, snapshot(t, s, rec.ID).Revision, rows[0].Revision)
+}
+
 func TestRevision_CompetingWriters_OneWins(t *testing.T) {
 	s, _ := openStore(t, t.TempDir())
 	rec := save(t, s, "heard")

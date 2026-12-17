@@ -1,5 +1,7 @@
 package openai
 
+import "github.com/mniehe/llama-swap-voice/internal/recordings"
+
 templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
  <!DOCTYPE html>
  <html lang="en">
@@ -33,15 +35,65 @@ templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
      </nav>
      <div class="details"><time datetime={ row.At }>{ row.Shown } UTC</time><span>{ row.Source } · { row.Length }</span></div>
      <audio controls preload="none" src={ templ.SafeURL("/recordings/" + row.ID + "/audio") }></audio>
-     <p class="quote">{ row.Transcript }</p>
+     if row.NonSpeech {
+      <p class="quote">No speech</p>
+     } else if row.TranscriptionError {
+      <p class="quote">{ row.CorrectText }</p>
+     } else {
+      <p class="quote">{ row.Transcript }</p>
+     }
      if row.TranscriptionError {
-      <p>Transcription error</p>
+      <details><summary>Original transcript</summary><p class="quote">{ row.Transcript }</p></details>
+     }
+     if row.Validation == recordings.Accepted {
+      <p class="muted">Validation: accepted</p>
+     } else if row.Validation == recordings.Corrected {
+      <p class="muted">Validation: corrected</p>
+     } else {
+      <p class="muted">Validation: unverified</p>
      }
      if row.Keep {
       <p class="muted">Kept</p>
+     } else {
+      <p class="muted">Temporary</p>
      }
-     <section class="assignment"><h2>Speakers</h2><p>{ row.Speakers }</p></section>
-     <a class="button" href={ templ.SafeURL("/recordings/" + row.ID) }>Open recording</a>
+     <div class="choices">
+      if row.Transcript != "" {
+       <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><button name="action" value="accept">Accept original</button></form>
+      }
+      <details><summary>Correct transcript</summary><form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><label>Correct transcript<textarea name="correctText" rows="4">{ "\n" + row.EditText }</textarea></label><button name="action" value="correct">Save correction</button></form></details>
+      if row.Keep {
+       <details><summary>Release</summary><p>Annotations remain, but the recording may expire seven days after capture or be removed under storage pressure. Older recordings may disappear at the next cleanup.</p><form method="post" action={ templ.SafeURL("/recordings/" + row.ID + "/keep") }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="keep" value="false"/><button>Confirm release</button></form></details>
+      } else {
+       <form method="post" action={ templ.SafeURL("/recordings/" + row.ID + "/keep") }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="keep" value="true"/><button>Keep</button></form>
+      }
+     </div>
+     if row.NonSpeech {
+      <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><button name="action" value="clear-nonspeech">Remove non-speech assessment</button></form>
+     } else {
+      <details><summary>Mark non-speech</summary><p>This sets the expected transcript to empty and removes assigned speakers: { row.Speakers }. The original and audio remain.</p><form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="confirm" value="true"/><button name="action" value="mark-nonspeech">Confirm non-speech</button></form><a href={ templ.SafeURL("/recordings/" + row.ID) }>Cancel</a></details>
+     }
+     <section class="assignment"><h2>Speakers</h2>
+      if len(row.Profiles) == 0 {
+       <p>No speaker profiles yet.</p>
+      }
+      for _, person := range row.Profiles {
+       if person.Checked {
+        <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/>{ person.Name } <button name="action" value="remove-speaker">Remove</button></form>
+       } else if !row.NonSpeech {
+        if row.Validation == 0 {
+         <details><summary>Assign { person.Name }</summary><p>Validate the transcript before assigning this speaker.</p>
+         if row.Transcript != "" {
+          <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><input type="hidden" name="verdict" value="accept"/><button name="action" value="add-speaker">Accept original and assign</button></form>
+         }
+         <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><input type="hidden" name="verdict" value="correct"/><label>Correct transcript<textarea name="correctText" rows="4">{ "\n" + row.Transcript }</textarea></label><button name="action" value="add-speaker">Correct and assign</button></form></details>
+        } else {
+         <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="profile" value={ person.ID }/><button name="action" value="add-speaker">Assign { person.Name }</button></form>
+        }
+       }
+      }
+      <a href="/recordings/profiles">Manage speakers</a>
+     </section>
     } else if unavailable {
      <h1>Recording unavailable</h1><p>This recording is no longer available. Return to the newest recording or visit the Library.</p><a class="button" href="/recordings/review">Newest recording</a> <a class="button" href="/recordings">Open Library</a>
     } else {

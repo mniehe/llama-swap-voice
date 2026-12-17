@@ -508,8 +508,8 @@ Keep the preview running while you perform these checks:
 
 1. Open the printed Review URL. Play the recording and seek to another position.
 2. Open Library, follow **Older** to the second page, and return to Review.
-3. Open the recording, note its URL, select **Keep**, and save. Confirm that **Keep** stays selected.
-4. In the browser console, set `window.previewSmoke = 1`. In the disposable copy, add a comment to `internal/openai/server.go`. Confirm that the page reloads, `window.previewSmoke` is now undefined, and the same recording URL still has **Keep** selected.
+3. Open the recording, note its URL, and select **Keep**. Reopen the recording and confirm that it says **Kept**.
+4. In the browser console, set `window.previewSmoke = 1`. In the disposable copy, add a comment to `internal/openai/server.go`. Confirm that the page reloads, `window.previewSmoke` is now undefined, and the same recording URL still says **Kept**.
 5. Repeat the console and reload check after each of these edits in the disposable copy: change the Review heading in `internal/openai/review.templ`, add a comment to `internal/openai/reviewassets/review.css`, and add a comment to `internal/openai/reviewassets/navigation.js`. Check the new heading on Review and the comments in the corresponding Network responses.
 6. Press Ctrl+C. Confirm that `find "$sandbox/tmp" -mindepth 1 -print` prints nothing. Start the same command again and confirm that the newest recording has a different ID. Press Ctrl+C and check the temporary directory again.
 

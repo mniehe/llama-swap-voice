@@ -1,7 +1,7 @@
 (() => {
   const article = document.querySelector('.record');
   if (!article) return;
-  const blocked = target => target.closest('a, button, input, select, textarea, audio, [contenteditable], .quote');
+  const blocked = target => target.closest('a, button, input, select, textarea, audio, details, [contenteditable], .quote');
   const selected = () => !window.getSelection().isCollapsed;
   const move = direction => {
     const link = article.querySelector(`a[data-direction="${direction}"]`);

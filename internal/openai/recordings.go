@@ -29,11 +29,6 @@ const (
 	keepFieldName = "keep"
 	keepOn        = "true"
 	keepOff       = "false"
-	// errorFieldName and correctTextFieldName name the recording form's
-	// fields besides keep. A checkbox is sent with keepOn when ticked and not
-	// at all when not.
-	errorFieldName       = "transcriptionError"
-	correctTextFieldName = "correctText"
 	// profileFieldName is given once for each speaker ticked on the
 	// recording form.
 	profileFieldName = "profile"
@@ -83,8 +78,6 @@ var servedHeaders = []string{"Content-Type", "Content-Length", "Content-Encoding
 var (
 	//go:embed recordings.html
 	recordingsHTML string
-	//go:embed recording.html
-	recordingHTML string
 	//go:embed profiles.html
 	profilesHTML string
 )
@@ -95,13 +88,13 @@ var pageFuncs = template.FuncMap{
 
 var (
 	recordingsPage = template.Must(template.New("recordings").Funcs(pageFuncs).Parse(recordingsHTML))
-	recordingPage  = template.Must(template.New("recording").Funcs(pageFuncs).Parse(recordingHTML))
 	profilesPage   = template.Must(template.New("profiles").Funcs(pageFuncs).Parse(profilesHTML))
 )
 
 // recordingRow is one recording as the page shows it.
 type recordingRow struct {
 	ID                 string
+	Revision           string
 	At                 string
 	Shown              string
 	Length             string
@@ -110,15 +103,11 @@ type recordingRow struct {
 	Keep               bool
 	TranscriptionError bool
 	// Speakers holds the names of the recording's profiles, joined.
-	Speakers string
-}
-
-// recordingView is what the page of one recording renders: its row, with
-// the whole transcript, the form's correct text and a choice for each
-// profile.
-type recordingView struct {
-	recordingRow
+	Speakers    string
 	CorrectText string
+	EditText    string
+	Validation  recordings.Validation
+	NonSpeech   bool
 	Profiles    []profileChoice
 }
 
@@ -167,7 +156,7 @@ func (s *Server) recordingRoutes() []route {
 		s.writeError(w, http.StatusForbidden, errors.New("cross-origin request refused"))
 	}))
 	protect := func(next http.HandlerFunc) http.HandlerFunc {
-		return s.allowedHost(protection.Handler(s.formOnly(next)).ServeHTTP)
+		return notStored(s.allowedHost(protection.Handler(s.formOnly(next)).ServeHTTP))
 	}
 	recording := recordingsRoute + "/{" + recordingIDKey + "}"
 	profile := recordingsRoute + "/" + profilesSegment + "/{" + profileIDKey + "}"
@@ -303,18 +292,18 @@ func (s *Server) writePage(w http.ResponseWriter, page *template.Template, view 
 // handleRecording shows one recording with its whole transcript and the
 // form that edits it.
 func (s *Server) handleRecording(w http.ResponseWriter, r *http.Request) {
-	rec, err := s.recordings.Recording(r.PathValue(recordingIDKey))
+	id := r.PathValue(recordingIDKey)
+	snap, err := s.recordings.Snapshot(id)
 	if err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
-
-	view := recordingView{
-		recordingRow: newRecordingRow(&rec),
-		CorrectText:  rec.CorrectText,
-		Profiles:     profileChoices(s.recordings.Profiles(), rec.Profiles),
+	older, newer, err := s.recordings.Neighbours(id)
+	if err != nil {
+		s.recordingFailure(w, r, err)
+		return
 	}
-	s.writePage(w, recordingPage, &view)
+	s.renderReview(w, r, &snap.Recording, nil, older, newer)
 }
 
 // profileChoices offers every profile, ticking those in assigned. It matches
@@ -350,13 +339,40 @@ func (s *Server) handleRecordingEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	edit, err := annotationOf(r.PostForm)
+	revision, err := singleField(r.PostForm, "revision")
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, err)
 		return
 	}
-
-	if err := s.recordings.Annotate(id, edit); err != nil {
+	if revision == "" {
+		if _, readErr := s.recordings.Snapshot(id); readErr != nil {
+			s.recordingFailure(w, r, readErr)
+		} else {
+			s.recordingFailure(w, r, recordings.ErrConflict)
+		}
+		return
+	}
+	edit, err := reviewEditOf(r.PostForm)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if edit.Verdict == recordings.Accept {
+		snap, readErr := s.recordings.Snapshot(id)
+		if readErr != nil {
+			s.recordingFailure(w, r, readErr)
+			return
+		}
+		if snap.Revision != revision {
+			s.recordingFailure(w, r, recordings.ErrConflict)
+			return
+		}
+		if snap.Recording.Transcript == "" {
+			s.writeError(w, http.StatusBadRequest, errors.New("confirm non-speech for an empty original"))
+			return
+		}
+	}
+	if _, err := s.recordings.AnnotateIfRevision(id, revision, &edit); err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
@@ -364,45 +380,10 @@ func (s *Server) handleRecordingEdit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, recordingsRoute+"/"+id, http.StatusSeeOther)
 }
 
-// annotationOf reads the recording form. A checkbox field is absent or
-// keepOn, and no field is given twice.
-func annotationOf(form url.Values) (recordings.Annotation, error) {
-	keep, keepErr := checkbox(form, keepFieldName)
-	flagged, flagErr := checkbox(form, errorFieldName)
-	text, textErr := singleField(form, correctTextFieldName)
-	if err := errors.Join(keepErr, flagErr, textErr); err != nil {
-		return recordings.Annotation{}, err
-	}
-
-	return recordings.Annotation{
-		Keep:               keep,
-		TranscriptionError: flagged,
-		CorrectText:        lineFeeds(text),
-		Profiles:           form[profileFieldName],
-	}, nil
-}
-
 // lineFeeds turns each CRLF and lone CR in text into LF. A browser sends a
 // textarea's line breaks as CRLF, and the store keeps and bounds them as LF.
 func lineFeeds(text string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-}
-
-func checkbox(form url.Values, name string) (bool, error) {
-	if !form.Has(name) {
-		return false, nil
-	}
-
-	value, err := singleField(form, name)
-	if err != nil {
-		return false, err
-	}
-
-	if value != keepOn {
-		return false, fmt.Errorf("%s must be %s when given, got %q", name, keepOn, value)
-	}
-
-	return true, nil
 }
 
 // singleField returns the value of name, empty when it is absent, and fails
@@ -442,8 +423,13 @@ func pageCursor(r *http.Request) (string, error) {
 }
 
 func newRecordingRow(rec *recordings.Recording) recordingRow {
+	editText := rec.Transcript
+	if rec.TranscriptionError {
+		editText = rec.CorrectText
+	}
 	return recordingRow{
 		ID:                 rec.ID,
+		Revision:           rec.Revision,
 		At:                 rec.At.UTC().Format(time.RFC3339),
 		Shown:              rec.At.UTC().Format(shownTime),
 		Length:             fmt.Sprintf("%.1f s", rec.Duration.Seconds()),
@@ -452,6 +438,10 @@ func newRecordingRow(rec *recordings.Recording) recordingRow {
 		Keep:               rec.Keep,
 		TranscriptionError: rec.TranscriptionError,
 		Speakers:           speakerNames(rec.Profiles),
+		CorrectText:        rec.CorrectText,
+		EditText:           editText,
+		Validation:         rec.Validation,
+		NonSpeech:          rec.NonSpeech,
 	}
 }
 
@@ -510,6 +500,11 @@ func (s *Server) handleProfileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	confirm, err := singleField(r.PostForm, "confirm")
+	if err != nil || confirm != "true" || (len(r.PostForm) != 1 && (len(r.PostForm) != 2 || len(r.PostForm["pad"]) != 1)) {
+		s.writeError(w, http.StatusBadRequest, errors.New("confirm profile deletion"))
+		return
+	}
 	if err := s.recordings.DeleteProfile(r.PathValue(profileIDKey)); err != nil {
 		s.recordingFailure(w, r, err)
 		return
@@ -648,6 +643,12 @@ func (s *Server) handleRecordingKeep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for key, values := range r.PostForm {
+		if (key != keepFieldName && key != "revision" && key != "pad") || len(values) != 1 {
+			s.writeError(w, http.StatusBadRequest, fmt.Errorf("invalid keep field %s", key))
+			return
+		}
+	}
 	values := r.PostForm[keepFieldName]
 	if len(values) != 1 {
 		s.writeError(w, http.StatusBadRequest, fmt.Errorf("give %s exactly once, got %d values", keepFieldName, len(values)))
@@ -665,7 +666,17 @@ func (s *Server) handleRecordingKeep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.recordings.SetKeep(id, keep); err != nil {
+	revision, err := singleField(r.PostForm, "revision")
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	// A non-empty impossible token lets the store check whether the target
+	// exists before reporting a missing revision as a conflict.
+	if revision == "" {
+		revision = "missing"
+	}
+	if err := s.recordings.SetKeepIfRevision(id, revision, keep); err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
@@ -682,10 +693,10 @@ func (s *Server) recordingFailure(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, recordings.ErrNotFound):
 		s.writeError(w, http.StatusNotFound, fmt.Errorf("%s not found", r.URL.Path))
 		return
-	case errors.Is(err, recordings.ErrInvalid):
+	case errors.Is(err, recordings.ErrInvalid), errors.Is(err, recordings.ErrUnconfirmed):
 		s.writeError(w, http.StatusBadRequest, err)
 		return
-	case errors.Is(err, recordings.ErrFlaggedKept), errors.Is(err, recordings.ErrDuplicateName):
+	case errors.Is(err, recordings.ErrFlaggedKept), errors.Is(err, recordings.ErrDuplicateName), errors.Is(err, recordings.ErrConflict):
 		s.writeError(w, http.StatusConflict, err)
 		return
 	case errors.Is(err, recordings.ErrFull):

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 
 	"github.com/mniehe/llama-swap-voice/internal/recordings"
@@ -16,12 +17,24 @@ import (
 var reviewAssets embed.FS
 
 func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	id := query.Get("id")
-	if !query.Has("id") {
-		list, _, err := s.recordings.List("", 1)
-		if err != nil {
-			s.log.Error("could not list recordings", slog.String("request_id", record(r).id), slog.Any("error", err))
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, fmt.Errorf("invalid query: %w", err))
+		return
+	}
+	ids, selected := query[recordingIDKey]
+	if selected && (len(ids) != 1 || !recordings.ValidID(ids[0])) {
+		s.writeError(w, http.StatusBadRequest, errors.New("id must be one recording id"))
+		return
+	}
+	id := ""
+	if selected {
+		id = ids[0]
+	}
+	if !selected {
+		list, _, listErr := s.recordings.List("", 1)
+		if listErr != nil {
+			s.log.Error("could not list recordings", slog.String("request_id", record(r).id), slog.Any("error", listErr))
 			s.writeError(w, http.StatusInternalServerError, errors.New("could not list recordings"))
 			return
 		}
@@ -36,8 +49,8 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 		s.serveReview(w, r, nil, err)
 		return
 	}
-	rec, readErr := s.recordings.Recording(id)
-	s.renderReview(w, r, &rec, readErr, older, newer)
+	snap, readErr := s.recordings.Snapshot(id)
+	s.renderReview(w, r, &snap.Recording, readErr, older, newer)
 }
 
 // serveReview writes the response to a full recording read.
@@ -54,6 +67,7 @@ func (s *Server) renderReview(w http.ResponseWriter, r *http.Request, rec *recor
 	}
 	if rec != nil && readErr == nil {
 		value := newRecordingRow(rec)
+		value.Profiles = profileChoices(s.recordings.Profiles(), rec.Profiles)
 		row = &value
 	}
 	var rendered bytes.Buffer

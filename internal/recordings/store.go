@@ -84,7 +84,9 @@ var (
 // Recording describes one saved transcription. List fills Transcript with
 // at most maxPreviewBytes of it, marked with an ellipsis when cut.
 type Recording struct {
-	ID                 string
+	ID string
+	// Revision identifies the metadata state read for this recording.
+	Revision           string
 	At                 time.Time
 	Duration           time.Duration
 	Source             string
@@ -669,6 +671,7 @@ func (s *Store) recordingOf(rec *indexed, meta *metadata) Recording {
 	current := meta.review()
 	return Recording{
 		ID:                 rec.id,
+		Revision:           meta.revision,
 		At:                 rec.at,
 		Duration:           time.Duration(rec.durationMs) * time.Millisecond,
 		Source:             rec.source,
