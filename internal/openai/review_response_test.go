@@ -46,6 +46,7 @@ func TestReviewEnhancedResponses(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Contains(t, resp.Header.Get("Content-Type"), "application/json")
 	assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+	assert.Equal(t, framePolicy, resp.Header.Get("Content-Security-Policy"))
 	var result struct {
 		ID       string `json:"id"`
 		Revision string `json:"revision"`

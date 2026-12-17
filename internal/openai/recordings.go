@@ -706,6 +706,7 @@ func (s *Server) writeReviewResult(w http.ResponseWriter, r *http.Request, snap 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", framePolicy)
 	result := struct {
 		ID       string `json:"id"`
 		Revision string `json:"revision"`
