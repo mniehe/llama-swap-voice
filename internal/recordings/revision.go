@@ -1,6 +1,9 @@
 package recordings
 
-import "errors"
+import (
+	"errors"
+	"sync/atomic"
+)
 
 // ErrConflict marks a conditional edit whose revision is missing or stale.
 var ErrConflict = errors.New("recording revision conflict")
@@ -25,6 +28,10 @@ type reviewRepository interface {
 
 type reviewDomain struct{ repository reviewRepository }
 
+// keepCommitObserver is nil in production. Tests use it to observe the point
+// after the repository releases its lock, without replacing the repository.
+var keepCommitObserver atomic.Pointer[func(string)]
+
 func (d reviewDomain) snapshot(id string) (Snapshot, error) {
 	return d.repository.snapshot(id)
 }
@@ -35,10 +42,16 @@ func (d reviewDomain) setKeep(id, revision string, keep bool) (Snapshot, error) 
 	if revision == "" {
 		return Snapshot{}, ErrConflict
 	}
-	return d.repository.updateIfRevision(id, revision, func(current review, _ liveProfile) (review, error) {
+	result, err := d.repository.updateIfRevision(id, revision, func(current review, _ liveProfile) (review, error) {
 		current.keep = keep
 		return current, nil
 	})
+	if err == nil {
+		if observer := keepCommitObserver.Load(); observer != nil {
+			(*observer)(id)
+		}
+	}
+	return result, err
 }
 
 func (d reviewDomain) annotate(id, revision string, edit *Edit) (Snapshot, error) {
