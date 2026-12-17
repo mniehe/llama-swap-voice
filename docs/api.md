@@ -144,7 +144,7 @@ file at 16 KiB/s takes, and at least 10 seconds.
 
 `POST /recordings/{id}/keep` takes `keep=true` or `keep=false` and the displayed `revision`, and answers 303 to `/recordings`. A malformed keep field or body over 1 KiB gets 400; a missing or stale revision gets 409. Releasing preserves validation and speakers, but the original capture time still determines expiry and the recording may be removed sooner under storage pressure.
 
-Both recording POSTs accept `X-Review-Response: json` to return 200 instead of 303 after a successful write. The JSON object holds `id`, the exact committed `revision`, and `html`, the rendered Review page for that snapshot. The response is `no-store`; the existing form bounds, Host and origin checks, and JSON errors still apply. A write may commit even if its response is lost, so retry with the submitted revision and handle a 409.
+Both recording POSTs accept `X-Review-Response: json` to return 200 instead of 303 after a successful write. The JSON object holds `id`, the exact committed `revision`, `submittedRevision`, the bounded `X-Review-Request` header as `requestId`, and `html`, the rendered Review page for that snapshot. The optional request identifier is at most 128 bytes and must occur at most once. The response is `no-store`; the existing form bounds, Host and origin checks, and JSON errors still apply. A write may commit even if its response is lost, so retry with the submitted revision and handle a 409.
 
 `GET /recordings/profiles` returns the speaker profiles page, in HTML that
 needs no JavaScript, with the same headers as the list. A profile is a person

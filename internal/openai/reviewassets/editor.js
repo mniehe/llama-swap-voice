@@ -51,6 +51,8 @@
     if (!nextEditor) throw new Error('Invalid response');
     const nextText = nextEditor.querySelector('textarea').value;
     const active = document.activeElement;
+    const openDetails = [...article.querySelectorAll('details[open]')].map(details => details.querySelector(':scope > summary')?.textContent);
+    const focusedSummary = active?.matches('summary') && article.contains(active) ? active.textContent : null;
     const focusKey = active?.matches('button') && article.contains(active) ? [active.closest('form')?.getAttribute('action'), active.name, active.value, active.textContent] : null;
     const oldChoices = article.querySelector('.choices');
     const nextChoices = incoming.querySelector('.choices');
@@ -75,6 +77,11 @@
     if (!preserveText) text.value = nextText;
     editor.querySelector('button[value=correct]').hidden = true;
     for (const field of article.querySelectorAll('input[name=revision]')) field.value = revision;
+    for (const details of article.querySelectorAll('details')) {
+      const summary = details.querySelector(':scope > summary');
+      if (openDetails.includes(summary?.textContent)) details.open = true;
+      if (focusedSummary && summary?.textContent === focusedSummary && !active.isConnected) summary.focus();
+    }
     if (focusKey && !active.isConnected) {
       const match = [...article.querySelectorAll('button')].find(b => b.closest('form')?.getAttribute('action') === focusKey[0] && b.name === focusKey[1] && b.value === focusKey[2] && b.textContent === focusKey[3]);
       match?.focus();
@@ -108,16 +115,17 @@
   }
   async function send(path, fields, correction) {
     const submitted = revision;
+    const requestID = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     fields.set('revision', submitted);
     const submittedText = correction ? fields.get('correctText') : null;
     message('Saving…');
     try {
-      const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-Review-Response': 'json'}, body: fields, cache: 'no-store'});
+      const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-Review-Response': 'json', 'X-Review-Request': requestID}, body: fields, cache: 'no-store'});
       if (response.status === 409) { await conflict(); return false; }
       if (response.status === 404) { fail('This recording expired. Copy your text before leaving.', null); return false; }
       if (!response.ok) throw new Error('save failed');
       const result = await response.json();
-      if (result.id !== id || revision !== submitted || !result.revision || !result.html) throw new Error('invalid response');
+      if (result.id !== id || revision !== submitted || result.submittedRevision !== submitted || result.requestId !== requestID || !result.revision || !result.html) throw new Error('invalid response');
       revision = result.revision;
       if (correction) saved = submittedText;
       if (fields.get('action') === 'add-speaker' && fields.get('verdict') === 'correct') {

@@ -9,6 +9,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReviewRequestIdentifierBound(t *testing.T) {
+	dir := t.TempDir()
+	id := plantRecordings(t, dir, 1)[0]
+	h, store := newRecordingHarnessIn(t, dir, recordedText)
+	path := recordingsPath + "/" + id + "/keep"
+	for _, length := range []int{maxReviewRequestBytes + 1, maxReviewRequestBytes} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.server.URL+path, strings.NewReader("keep=true&revision="+reviewToken(t, store, id)))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", formType)
+		req.Header.Set("X-Review-Response", "json")
+		req.Header.Set("X-Review-Request", strings.Repeat("a", length))
+		resp, err := h.server.Client().Do(req)
+		require.NoError(t, err)
+		closeQuietly(t, resp.Body)
+		if length > maxReviewRequestBytes {
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		} else {
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+		}
+	}
+}
+
 func TestReviewEnhancedGuards(t *testing.T) {
 	dir := t.TempDir()
 	id := plantRecordings(t, dir, 1)[0]

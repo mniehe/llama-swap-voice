@@ -65,6 +65,22 @@ With JavaScript, Review saves a changed, valid correction after 850 ms of idle t
 
 A failed save leaves the draft in the editor with Retry and Discard choices. A conflict shows the latest text beside the draft and asks which to use before another write. If the recording has expired, copy the draft before leaving. Review waits for pending changes before in-app navigation and warns on page exit, but drafts live only in memory and cannot survive a forced closure.
 
+### Testing the editor
+
+The synthetic browser fixture runs the production editor with controlled requests. From the repository root, with Chromium installed, run:
+
+```sh
+profile=$(mktemp -d)
+chromium --headless --no-sandbox --disable-gpu --allow-file-access-from-files \
+  --user-data-dir="$profile" --virtual-time-budget=7000 --dump-dom \
+  "file://$PWD/internal/openai/testdata/review-autosave.html" >"$profile/result.html"
+grep -A9 '<pre id="result">' "$profile/result.html"
+! grep -Eq '(FAIL|ERROR|RUNNING)' "$profile/result.html"
+rm -rf "$profile"
+```
+
+The fixture reports each assertion in the `result` element. A `FAIL`, `ERROR` or `RUNNING` result means the test did not pass.
+
 ## Keeping and releasing a recording
 
 In legacy files without a version, a flagged recording is treated as kept

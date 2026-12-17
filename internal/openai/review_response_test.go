@@ -34,6 +34,7 @@ func TestReviewEnhancedResponses(t *testing.T) {
 		req.Header.Set("Content-Type", formType)
 		if enhanced {
 			req.Header.Set("X-Review-Response", "json")
+			req.Header.Set("X-Review-Request", "synthetic-request")
 		}
 		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		resp, err := client.Do(req)
@@ -48,12 +49,16 @@ func TestReviewEnhancedResponses(t *testing.T) {
 	assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 	assert.Equal(t, framePolicy, resp.Header.Get("Content-Security-Policy"))
 	var result struct {
-		ID       string `json:"id"`
-		Revision string `json:"revision"`
-		HTML     string `json:"html"`
+		ID                string `json:"id"`
+		Revision          string `json:"revision"`
+		HTML              string `json:"html"`
+		SubmittedRevision string `json:"submittedRevision"`
+		RequestID         string `json:"requestId"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
 	assert.Equal(t, id, result.ID)
+	assert.Equal(t, token, result.SubmittedRevision)
+	assert.Equal(t, "synthetic-request", result.RequestID)
 	assert.NotEqual(t, token, result.Revision)
 	assert.Equal(t, reviewToken(t, store, id), result.Revision)
 	assert.Contains(t, result.HTML, `value="`+result.Revision+`"`)

@@ -42,6 +42,8 @@ const (
 	// maxKeepFormBytes bounds the keep form, whose one field fits in a few
 	// bytes.
 	maxKeepFormBytes = 1 << 10
+	// maxReviewRequestBytes bounds the optional response-correlation token.
+	maxReviewRequestBytes = 128
 	// maxRecordingFormBytes bounds the recording form. A browser sends each
 	// line break of a textarea as CRLF, percent-encoded as six bytes, and
 	// the handler stores it as one LF, so the correct text at its bound takes
@@ -329,6 +331,9 @@ func profileChoices(all, assigned []recordings.Profile) []profileChoice {
 // handleRecordingEdit saves the recording form and sends the browser back to
 // the recording's page.
 func (s *Server) handleRecordingEdit(w http.ResponseWriter, r *http.Request) {
+	if !s.validReviewRequest(w, r) {
+		return
+	}
 	id := r.PathValue(recordingIDKey)
 	if !recordings.ValidID(id) {
 		s.recordingFailure(w, r, recordings.ErrNotFound)
@@ -379,7 +384,7 @@ func (s *Server) handleRecordingEdit(w http.ResponseWriter, r *http.Request) {
 		s.recordingFailure(w, r, err)
 		return
 	}
-	if s.writeReviewResult(w, r, &snap) {
+	if s.writeReviewResult(w, r, &snap, revision) {
 		return
 	}
 	http.Redirect(w, r, recordingsRoute+"/"+id, http.StatusSeeOther)
@@ -636,6 +641,9 @@ func (s *Server) playbackTimeout(size int64) time.Duration {
 }
 
 func (s *Server) handleRecordingKeep(w http.ResponseWriter, r *http.Request) {
+	if !s.validReviewRequest(w, r) {
+		return
+	}
 	id := r.PathValue(recordingIDKey)
 	if !recordings.ValidID(id) {
 		s.recordingFailure(w, r, recordings.ErrNotFound)
@@ -686,14 +694,23 @@ func (s *Server) handleRecordingKeep(w http.ResponseWriter, r *http.Request) {
 		s.recordingFailure(w, r, err)
 		return
 	}
-	if s.writeReviewResult(w, r, &snap) {
+	if s.writeReviewResult(w, r, &snap, revision) {
 		return
 	}
 	http.Redirect(w, r, recordingsRoute, http.StatusSeeOther)
 }
 
+// validReviewRequest bounds the optional response-correlation identifier.
+func (s *Server) validReviewRequest(w http.ResponseWriter, r *http.Request) bool {
+	if len(r.Header.Values("X-Review-Request")) > 1 || len(r.Header.Get("X-Review-Request")) > maxReviewRequestBytes {
+		s.writeError(w, http.StatusBadRequest, errors.New("invalid review request identifier"))
+		return false
+	}
+	return true
+}
+
 // writeReviewResult opts into the exact revision written by the operation.
-func (s *Server) writeReviewResult(w http.ResponseWriter, r *http.Request, snap *recordings.Snapshot) bool {
+func (s *Server) writeReviewResult(w http.ResponseWriter, r *http.Request, snap *recordings.Snapshot, submitted string) bool {
 	if r.Header.Get("X-Review-Response") != "json" {
 		return false
 	}
@@ -708,10 +725,12 @@ func (s *Server) writeReviewResult(w http.ResponseWriter, r *http.Request, snap 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", framePolicy)
 	result := struct {
-		ID       string `json:"id"`
-		Revision string `json:"revision"`
-		HTML     string `json:"html"`
-	}{ID: snap.Recording.ID, Revision: snap.Revision, HTML: rendered.String()}
+		ID                string `json:"id"`
+		Revision          string `json:"revision"`
+		HTML              string `json:"html"`
+		SubmittedRevision string `json:"submittedRevision"`
+		RequestID         string `json:"requestId"`
+	}{ID: snap.Recording.ID, Revision: snap.Revision, HTML: rendered.String(), SubmittedRevision: submitted, RequestID: r.Header.Get("X-Review-Request")}
 	if err := json.NewEncoder(w).Encode(result); err != nil {
 		s.logWriteFailure(err)
 	}

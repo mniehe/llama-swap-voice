@@ -87,6 +87,53 @@ func TestSetKeepSnapshotIfRevision_ReturnsCommittedState(t *testing.T) {
 	require.ErrorIs(t, err, ErrConflict)
 }
 
+type interveningRepository struct {
+	inner     reviewRepository
+	committed chan Snapshot
+	resume    chan struct{}
+}
+
+func (r *interveningRepository) snapshot(id string) (Snapshot, error) {
+	return r.inner.snapshot(id)
+}
+
+func (r *interveningRepository) updateIfRevision(id, revision string, change reviewChange) (Snapshot, error) {
+	result, err := r.inner.updateIfRevision(id, revision, change)
+	if err != nil {
+		return result, err
+	}
+	r.committed <- result
+	<-r.resume
+	return result, nil
+}
+
+func TestSetKeep_ReturnsOwnSnapshotAfterInterveningWrite(t *testing.T) {
+	s, _ := openStore(t, t.TempDir())
+	rec := save(t, s, "synthetic")
+	initial := snapshot(t, s, rec.ID)
+	repo := &interveningRepository{inner: jsonRetention{store: s}, committed: make(chan Snapshot), resume: make(chan struct{})}
+	domain := reviewDomain{repository: repo}
+	type outcome struct {
+		snap Snapshot
+		err  error
+	}
+	finished := make(chan outcome, 1)
+	go func() {
+		result, err := domain.setKeep(rec.ID, initial.Revision, true)
+		finished <- outcome{result, err}
+	}()
+	first := <-repo.committed
+	second, err := s.SetKeepSnapshotIfRevision(rec.ID, first.Revision, false)
+	close(repo.resume)
+	require.NoError(t, err)
+	result := <-finished
+	require.NoError(t, result.err)
+	assert.True(t, result.snap.Recording.Keep)
+	assert.Equal(t, first.Revision, result.snap.Revision)
+	assert.NotEqual(t, second.Revision, result.snap.Revision)
+	assert.False(t, snapshot(t, s, rec.ID).Recording.Keep)
+}
+
 func TestRevision_ABAAndRestart_StaleNeverRevives(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openStore(t, dir)
