@@ -3,6 +3,7 @@ package openai
 import (
 	"bytes"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -168,6 +169,7 @@ func (s *Server) recordingRoutes() []route {
 		{http.MethodGet, recordingsRoute, s.allowedHost(s.handleRecordings)},
 		{http.MethodGet, recordingsRoute + "/assets/review.css", notStored(s.allowedHost(s.handleReviewAsset))},
 		{http.MethodGet, recordingsRoute + "/assets/navigation.js", notStored(s.allowedHost(s.handleReviewAsset))},
+		{http.MethodGet, recordingsRoute + "/assets/editor.js", notStored(s.allowedHost(s.handleReviewAsset))},
 		{http.MethodGet, recordingsRoute + "/assets/theme.js", notStored(s.allowedHost(s.handleReviewAsset))},
 		{http.MethodGet, recordingsRoute + "/assets/htmx.min.js", notStored(s.allowedHost(s.handleReviewAsset))},
 		{http.MethodGet, recording, notStored(s.allowedHost(s.recordingPageOrSpecial))},
@@ -372,11 +374,14 @@ func (s *Server) handleRecordingEdit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := s.recordings.AnnotateIfRevision(id, revision, &edit); err != nil {
+	snap, err := s.recordings.AnnotateIfRevision(id, revision, &edit)
+	if err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
-
+	if s.writeReviewResult(w, r, &snap) {
+		return
+	}
 	http.Redirect(w, r, recordingsRoute+"/"+id, http.StatusSeeOther)
 }
 
@@ -676,12 +681,40 @@ func (s *Server) handleRecordingKeep(w http.ResponseWriter, r *http.Request) {
 	if revision == "" {
 		revision = "missing"
 	}
-	if err := s.recordings.SetKeepIfRevision(id, revision, keep); err != nil {
+	snap, err := s.recordings.SetKeepSnapshotIfRevision(id, revision, keep)
+	if err != nil {
 		s.recordingFailure(w, r, err)
 		return
 	}
-
+	if s.writeReviewResult(w, r, &snap) {
+		return
+	}
 	http.Redirect(w, r, recordingsRoute, http.StatusSeeOther)
+}
+
+// writeReviewResult opts into the exact revision written by the operation.
+func (s *Server) writeReviewResult(w http.ResponseWriter, r *http.Request, snap *recordings.Snapshot) bool {
+	if r.Header.Get("X-Review-Response") != "json" {
+		return false
+	}
+	row := newRecordingRow(&snap.Recording)
+	row.Profiles = profileChoices(s.recordings.Profiles(), snap.Recording.Profiles)
+	var rendered bytes.Buffer
+	if err := reviewHome(&row, false, "", "").Render(r.Context(), &rendered); err != nil {
+		s.writeError(w, http.StatusInternalServerError, fmt.Errorf("could not render review: %w", err))
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	result := struct {
+		ID       string `json:"id"`
+		Revision string `json:"revision"`
+		HTML     string `json:"html"`
+	}{ID: snap.Recording.ID, Revision: snap.Revision, HTML: rendered.String()}
+	if err := json.NewEncoder(w).Encode(result); err != nil {
+		s.logWriteFailure(err)
+	}
+	return true
 }
 
 // recordingFailure answers err from the store: 404 for a recording or

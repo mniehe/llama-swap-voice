@@ -12,6 +12,7 @@ templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
    <link rel="stylesheet" href="/recordings/assets/review.css"/>
    <script src="/recordings/assets/theme.js" defer></script>
    <script src="/recordings/assets/navigation.js" defer></script>
+   <script src="/recordings/assets/editor.js" defer></script>
   </head>
   <body>
    <header class="top"><a class="brand" href="/recordings/review">Voice</a>
@@ -61,7 +62,7 @@ templ reviewHome(row *recordingRow, unavailable bool, older, newer string) {
       if row.Transcript != "" {
        <form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><button name="action" value="accept">Accept original</button></form>
       }
-      <details><summary>Correct transcript</summary><form method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><label>Correct transcript<textarea name="correctText" rows="4">{ "\n" + row.EditText }</textarea></label><button name="action" value="correct">Save correction</button></form></details>
+      <details><summary>Correct transcript</summary><form data-autosave="true" method="post" action={ templ.SafeURL("/recordings/" + row.ID) }><input type="hidden" name="revision" value={ row.Revision }/><label>Correct transcript<textarea name="correctText" rows="4">{ "\n" + row.EditText }</textarea></label><button name="action" value="correct">Save correction</button></form></details>
       if row.Keep {
        <details><summary>Release</summary><p>Annotations remain, but the recording may expire seven days after capture or be removed under storage pressure. Older recordings may disappear at the next cleanup.</p><form method="post" action={ templ.SafeURL("/recordings/" + row.ID + "/keep") }><input type="hidden" name="revision" value={ row.Revision }/><input type="hidden" name="keep" value="false"/><button>Confirm release</button></form></details>
       } else {

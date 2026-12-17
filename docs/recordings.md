@@ -61,6 +61,10 @@ recogniser returned; a review never changes it.
 
 The Review editor uses a revision-checked edit for each verdict or speaker change. An edit keeps the recording. Accept the original or enter a correction before assigning a speaker; the editor can combine that validation and the assignment in one edit. Mark non-speech deliberately: the confirmation explains that assigned speakers are removed and the expected text becomes empty. Removing that assessment makes the recording unverified and kept, without restoring speakers. An empty or whitespace-only correction is refused. The original transcript and audio remain unchanged. Each form carries the revision it displayed, so a stale form returns 409 instead of overwriting a newer edit.
 
+With JavaScript, Review saves a changed, valid correction after 850 ms of idle time and waits until text composition ends. Other actions save immediately, with the same confirmation for non-speech, release and combined validation and assignment. The editor shows save status and offers one revision-checked undo for a keep or release; undoing a keep asks for release confirmation. Without JavaScript, the forms retain their Save and confirmation buttons.
+
+A failed save leaves the draft in the editor with Retry and Discard choices. A conflict shows the latest text beside the draft and asks which to use before another write. If the recording has expired, copy the draft before leaving. Review waits for pending changes before in-app navigation and warns on page exit, but drafts live only in memory and cannot survive a forced closure.
+
 ## Keeping and releasing a recording
 
 In legacy files without a version, a flagged recording is treated as kept
