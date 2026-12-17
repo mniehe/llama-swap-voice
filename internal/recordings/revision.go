@@ -31,15 +31,14 @@ func (d reviewDomain) snapshot(id string) (Snapshot, error) {
 
 // setKeep changes retention alone: a release keeps every annotation and the
 // original age, so the recording expires when it would have unannotated.
-func (d reviewDomain) setKeep(id, revision string, keep bool) error {
+func (d reviewDomain) setKeep(id, revision string, keep bool) (Snapshot, error) {
 	if revision == "" {
-		return ErrConflict
+		return Snapshot{}, ErrConflict
 	}
-	_, err := d.repository.updateIfRevision(id, revision, func(current review, _ liveProfile) (review, error) {
+	return d.repository.updateIfRevision(id, revision, func(current review, _ liveProfile) (review, error) {
 		current.keep = keep
 		return current, nil
 	})
-	return err
 }
 
 func (d reviewDomain) annotate(id, revision string, edit *Edit) (Snapshot, error) {
@@ -83,5 +82,12 @@ func (s *Store) AnnotateIfRevision(id, revision string, edit *Edit) (Snapshot, e
 // persisted state. Unlike the unversioned facade, it may release a corrected
 // recording without clearing its correction.
 func (s *Store) SetKeepIfRevision(id, revision string, keep bool) error {
+	_, err := s.SetKeepSnapshotIfRevision(id, revision, keep)
+	return err
+}
+
+// SetKeepSnapshotIfRevision changes retention and returns the exact state
+// committed under the revision check, even if another edit follows it.
+func (s *Store) SetKeepSnapshotIfRevision(id, revision string, keep bool) (Snapshot, error) {
 	return s.reviews().setKeep(id, revision, keep)
 }

@@ -68,6 +68,25 @@ func TestRevision_MissingInvalidAndWrongRecording_Conflict(t *testing.T) {
 	assert.ErrorIs(t, s.SetKeepIfRevision("20261125T153000Z-00000000", before.Revision, true), ErrNotFound)
 }
 
+func TestSetKeepSnapshotIfRevision_ReturnsCommittedState(t *testing.T) {
+	s, _ := openStore(t, t.TempDir())
+	rec := save(t, s, "heard")
+	before := snapshot(t, s, rec.ID)
+	kept, err := s.SetKeepSnapshotIfRevision(rec.ID, before.Revision, true)
+	require.NoError(t, err)
+	assert.True(t, kept.Recording.Keep)
+	assert.NotEqual(t, before.Revision, kept.Revision)
+	assert.Equal(t, kept, snapshot(t, s, rec.ID))
+
+	released, err := s.SetKeepSnapshotIfRevision(rec.ID, kept.Revision, false)
+	require.NoError(t, err)
+	assert.False(t, released.Recording.Keep)
+	assert.True(t, kept.Recording.Keep, "the earlier result remains the state that was committed")
+	assert.NotEqual(t, kept.Revision, released.Revision)
+	_, err = s.SetKeepSnapshotIfRevision(rec.ID, kept.Revision, true)
+	require.ErrorIs(t, err, ErrConflict)
+}
+
 func TestRevision_ABAAndRestart_StaleNeverRevives(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openStore(t, dir)
