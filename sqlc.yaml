@@ -1,0 +1,12 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/database/migrations/"
+    queries: "internal/database/queries/"
+    gen:
+      go:
+        package: "database"
+        out: "internal/database"
+        overrides:
+          - column: "recordings.keep"
+            go_type: "bool"

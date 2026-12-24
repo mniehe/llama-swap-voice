@@ -9,6 +9,10 @@ schema = 3
     version = 'v0.2.0'
     hash = 'sha256-VKB86Zjn0IoDabrudKc/lgwyeCafWYm5lLrxxPxk+tA='
 
+  [mod.'github.com/dustin/go-humanize']
+    version = 'v1.0.1'
+    hash = 'sha256-yuvxYYngpfVkUg9yAmG99IUVmADTQA0tMbBXe0Fq0Mc='
+
   [mod.'github.com/fatih/structs']
     version = 'v1.1.0'
     hash = 'sha256-OCmubTLF1anwNnkvFZDYHnF6hFlX0WDoe/9+dDlaMPM='
@@ -24,6 +28,14 @@ schema = 3
   [mod.'github.com/go-viper/mapstructure/v2']
     version = 'v2.5.0'
     hash = 'sha256-LbrCBANBprVI84M0CWrXc7rriJL5ac5VKbh58LBTw7U='
+
+  [mod.'github.com/golang-migrate/migrate/v4']
+    version = 'v4.20.1'
+    hash = 'sha256-lIHYmgSZxpY5j8BDoPM/ZA8EnQ5lxKhj1SdEBnU39l8='
+
+  [mod.'github.com/google/uuid']
+    version = 'v1.6.0'
+    hash = 'sha256-VWl9sqUzdOuhW0KzQlv0gwwUQClYkmZwSydHG2sALYw='
 
   [mod.'github.com/hajimehoshi/go-mp3']
     version = 'v0.3.4'
@@ -49,6 +61,10 @@ schema = 3
     version = 'v1.2.1'
     hash = 'sha256-crJTQAzHbG650e1V52l/jmFVbWndOW68kX9feWvZMN4='
 
+  [mod.'github.com/mattn/go-isatty']
+    version = 'v0.0.24'
+    hash = 'sha256-pmq8KKIb2+qMF3E1cR2B7NAj5joF2tZduyXjIfIlkTk='
+
   [mod.'github.com/mitchellh/copystructure']
     version = 'v1.2.0'
     hash = 'sha256-VR9cPZvyW62IHXgmMw8ee+hBDThzd2vftgPksQYR/Mc='
@@ -57,9 +73,17 @@ schema = 3
     version = 'v1.0.2'
     hash = 'sha256-VX9DPqChm7jPnyrA3RAYgxAFrAhj7TRKIWD/qR9Zr9s='
 
+  [mod.'github.com/ncruces/go-strftime']
+    version = 'v1.0.0'
+    hash = 'sha256-GYIwYDONuv/yTE0AEugCHQbtV3oiBaco93xUNYFcVBQ='
+
   [mod.'github.com/pion/opus']
     version = 'v0.1.1-0.20261026214112-e7b8aa55508c'
     hash = 'sha256-HiNzv+DzVFJXF4YHw4gPNDXGcb+IJzcOIvB4u3dit/8='
+
+  [mod.'github.com/remyoudompheng/bigfft']
+    version = 'v0.0.0-20230129092748-24d4a6f8daec'
+    hash = 'sha256-vYmpyCE37eBYP/navhaLV4oX4/nu0Z/StAocLIFqrmM='
 
   [mod.'github.com/stretchr/testify']
     version = 'v1.12.1'
@@ -72,3 +96,19 @@ schema = 3
   [mod.'golang.org/x/sys']
     version = 'v0.50.0'
     hash = 'sha256-3T1I5T5pgbQBxRhN9Q2Ajvsy1kJW9WM/uddR9cOUVNA='
+
+  [mod.'modernc.org/libc']
+    version = 'v1.75.6'
+    hash = 'sha256-ezkLVTbqvmsAQYph/UiI+3cublDzPL38HUqk197WWXI='
+
+  [mod.'modernc.org/mathutil']
+    version = 'v1.7.1'
+    hash = 'sha256-COZ5rF2GhQVR1r6a0DanJ8qwQ94JSKdQxTMWrDzE0Cc='
+
+  [mod.'modernc.org/memory']
+    version = 'v1.12.1'
+    hash = 'sha256-Y/kW9/A5uF+Y66kDbxrh4muFgE3CEee6YzSl2FMPcRg='
+
+  [mod.'modernc.org/sqlite']
+    version = 'v1.58.0'
+    hash = 'sha256-cO1uE6/DGc1+jJ22bmqjQFqGPyFt3mTK1cmHRQXBTqk='

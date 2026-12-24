@@ -76,6 +76,9 @@ in {
       gomod2nix
       cocogitto
       alejandra
+
+      # Writes the query code in internal/database from its SQL.
+      sqlc
     ];
 
     buildInputs = [pkgs.libopus];
