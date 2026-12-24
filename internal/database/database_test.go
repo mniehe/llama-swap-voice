@@ -418,32 +418,39 @@ func TestListRecordings_SameSecond_OrderedByNanosecondThenID(t *testing.T) {
 }
 
 func TestSpeakers_ProfileChangesThenRecordingDeleted_KeepOrderAndRevision(t *testing.T) {
+	const otherID = "20261125T153001Z-5e6f7a8b"
 	db := newDB(t)
-	insertRecordings(t, db, newRecording(recordingID, finished))
-	before := storedRecording(t, db, recordingID)
+	insertRecordings(t, db, newRecording(recordingID, finished), newRecording(otherID, finished))
+	before, otherBefore := storedRecording(t, db, recordingID), storedRecording(t, db, otherID)
 	inTx(t, db, func(ctx context.Context, q *Queries) error {
 		var err error
 		for _, profile := range []InsertProfileParams{{ID: cleo, Name: "Cleo"}, {ID: anna, Name: "Anna"}, {ID: ben, Name: "Ben"}} {
 			err = errors.Join(err, q.InsertProfile(ctx, profile))
 		}
-		for i, id := range []string{ben, cleo, anna} {
-			err = errors.Join(err, q.InsertSpeaker(ctx, InsertSpeakerParams{RecordingID: recordingID, Position: int64(i), ProfileID: id}))
+		for recording, speakers := range map[string][]string{recordingID: {ben, cleo, anna}, otherID: {cleo, anna}} {
+			for i, id := range speakers {
+				err = errors.Join(err, q.InsertSpeaker(ctx, InsertSpeakerParams{RecordingID: recording, Position: int64(i), ProfileID: id}))
+			}
 		}
 		return err
 	})
-	read := func() (profiles []ListProfilesRow, speakers []ListSpeakersRow) {
+	profiles := func() (listed []ListProfilesRow) {
 		inTx(t, db, func(ctx context.Context, q *Queries) (err error) {
-			if profiles, err = q.ListProfiles(ctx); err != nil {
-				return err
-			}
-			speakers, err = q.ListSpeakers(ctx, recordingID)
+			listed, err = q.ListProfiles(ctx)
 			return err
 		})
-		return profiles, speakers
+		return listed
 	}
-	profiles, speakers := read()
-	assert.Equal(t, []ListProfilesRow{{cleo, "Cleo"}, {anna, "Anna"}, {ben, "Ben"}}, profiles)
-	assert.Equal(t, []ListSpeakersRow{{ben, "Ben"}, {cleo, "Cleo"}, {anna, "Anna"}}, speakers)
+	speakers := func(recording string) (listed []ListSpeakersRow) {
+		inTx(t, db, func(ctx context.Context, q *Queries) (err error) {
+			listed, err = q.ListSpeakers(ctx, recording)
+			return err
+		})
+		return listed
+	}
+	assert.Equal(t, []ListProfilesRow{{cleo, "Cleo"}, {anna, "Anna"}, {ben, "Ben"}}, profiles())
+	assert.Equal(t, []ListSpeakersRow{{ben, "Ben"}, {cleo, "Cleo"}, {anna, "Anna"}}, speakers(recordingID))
+	assert.Equal(t, []ListSpeakersRow{{cleo, "Cleo"}, {anna, "Anna"}}, speakers(otherID))
 
 	inTx(t, db, func(ctx context.Context, q *Queries) error {
 		_, renameErr := q.RenameProfile(ctx, RenameProfileParams{ID: anna, Name: "Anne"})
@@ -451,18 +458,19 @@ func TestSpeakers_ProfileChangesThenRecordingDeleted_KeepOrderAndRevision(t *tes
 		return errors.Join(renameErr, deleteErr)
 	})
 
-	_, speakers = read()
-	assert.Equal(t, []ListSpeakersRow{{ben, "Ben"}, {anna, "Anne"}}, speakers)
+	assert.Equal(t, []ListSpeakersRow{{ben, "Ben"}, {anna, "Anne"}}, speakers(recordingID))
+	assert.Equal(t, []ListSpeakersRow{{anna, "Anne"}}, speakers(otherID))
 	assert.Equal(t, before, storedRecording(t, db, recordingID))
+	assert.Equal(t, otherBefore, storedRecording(t, db, otherID))
 
 	inTx(t, db, func(ctx context.Context, q *Queries) error {
 		deleted, err := q.DeleteRecording(ctx, recordingID)
 		assert.EqualValues(t, 1, deleted)
 		return err
 	})
-	profiles, speakers = read()
-	assert.Equal(t, []ListProfilesRow{{anna, "Anne"}, {ben, "Ben"}}, profiles)
-	assert.Empty(t, speakers)
+	assert.Equal(t, []ListProfilesRow{{anna, "Anne"}, {ben, "Ben"}}, profiles())
+	assert.Empty(t, speakers(recordingID))
+	assert.Equal(t, []ListSpeakersRow{{anna, "Anne"}}, speakers(otherID))
 }
 
 // Each case breaks one rule of the stored format that nothing after the
