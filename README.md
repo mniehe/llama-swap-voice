@@ -478,8 +478,11 @@ nix develop -c sqlc generate
 ```
 
 Add a new migration for each schema change once a release has used the
-database. An edit to a migration that has run makes the service refuse the
-databases it ran on.
+database. A database records only the number of its last migration, so an
+edited migration does not run again. The module refuses a database when a
+table or an index that the current migrations define is missing or has
+different SQL. It does not detect any other edit, such as a changed data
+statement.
 
 ### Voice preview
 
@@ -550,9 +553,23 @@ these modules:
   go-humanize, go-isatty and go-strftime.
 - **BSD-3-Clause**: [modernc.org/sqlite](https://gitlab.com/cznic/sqlite),
   modernc.org/libc, modernc.org/mathutil, modernc.org/memory, google/uuid and
-  bigfft. The SQLite code in modernc.org/sqlite is in the public domain and
-  its sqlite-vec code is MIT. modernc.org/libc lists the licences of the code
-  it includes, such as musl (MIT), in its `LICENSE-3RD-PARTY.md`.
+  bigfft.
+
+Some of these modules include code from other projects, under its own
+licence:
+
+- **modernc.org/sqlite**: SQLite, which is in the public domain. Its `vec`
+  package holds sqlite-vec (MIT); the metadata database does not use it.
+- **modernc.org/libc**: musl (MIT, with parts under BSD-2-Clause and other
+  permissive licences), code from the Go project (BSD-3-Clause), go-netdb
+  (MIT) and nixpkgs (MIT). Its `LICENSE-3RD-PARTY.md` holds their notices,
+  and the notices of some musl files stand only in the source.
+- **modernc.org/memory**: code from the Go project and from mmap-go, both
+  BSD-3-Clause.
+
+Except for the public-domain code, each of these licences asks a binary to
+come with its copyright notice and licence text. A release that includes the
+metadata database must therefore ship those texts.
 
 The Qwen3 models are Apache-2.0. The Qwen team publishes them, and
 [ggml-org](https://huggingface.co/ggml-org) converts them to GGUF. The
