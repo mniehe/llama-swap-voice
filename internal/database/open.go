@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 const (
@@ -26,10 +27,18 @@ const (
 	rollbackJournal = "delete"
 )
 
+var errClosed = errors.New("the database is closed")
+
 // DB is an open database. It has one connection, so transactions run one at
 // a time.
 type DB struct {
 	sql *sql.DB
+	// turn holds one element while a transaction runs, so that Close can wait
+	// for its end.
+	turn chan struct{}
+	// closing is closed when Close begins, and refuses what waits for a turn.
+	closing   chan struct{}
+	closeOnce sync.Once
 }
 
 // Open opens the database file at path, creates it and its directory when
@@ -64,7 +73,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, errors.Join(fmt.Errorf("open database %s: %w", path, err), handle.Close())
 	}
 
-	return &DB{sql: handle}, nil
+	return &DB{sql: handle, turn: make(chan struct{}, 1), closing: make(chan struct{})}, nil
 }
 
 // makePrivate leaves a regular file at path that only its owner can access.
@@ -134,6 +143,15 @@ func prepare(ctx context.Context, handle *sql.DB) error {
 // every error a query gives it, and must not call WithTx, which would wait
 // for fn's own transaction.
 func (db *DB) WithTx(ctx context.Context, fn func(*Queries) error) (err error) {
+	select {
+	case db.turn <- struct{}{}:
+		defer func() { <-db.turn }()
+	case <-db.closing:
+		return fmt.Errorf("begin transaction: %w", errClosed)
+	case <-ctx.Done():
+		return fmt.Errorf("begin transaction: %w", ctx.Err())
+	}
+
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
@@ -154,13 +172,19 @@ func (db *DB) WithTx(ctx context.Context, fn func(*Queries) error) (err error) {
 	return nil
 }
 
-// Close refuses new transactions and closes the database once the running one
-// has ended. When ctx ends first, Close returns its error, and the connection
-// closes with that transaction.
+// Close refuses at once every transaction that does not run yet, and waits
+// for the running one to end. When ctx ends first, Close returns its error,
+// and the connection closes with that transaction.
 func (db *DB) Close(ctx context.Context) error {
-	conn, err := db.sql.Conn(ctx)
-	if err != nil {
-		return errors.Join(fmt.Errorf("close database: %w", err), db.sql.Close())
+	// A transaction that takes a turn after this line finds the pool closed.
+	err := db.sql.Close()
+	db.closeOnce.Do(func() { close(db.closing) })
+
+	select {
+	case db.turn <- struct{}{}:
+		<-db.turn
+		return err
+	case <-ctx.Done():
+		return errors.Join(err, fmt.Errorf("close database: %w", ctx.Err()))
 	}
-	return errors.Join(db.sql.Close(), conn.Close())
 }

@@ -290,28 +290,73 @@ func TestWithTx_CallbackFails_ChangesNothing(t *testing.T) {
 	assert.Equal(t, before, storedRecording(t, db, recordingID))
 }
 
+// holdTx starts a transaction that adds a profile and then waits for commit
+// to close. It runs in a synctest bubble.
+func holdTx(db *DB) (commit chan struct{}, committed chan error) {
+	commit, committed = make(chan struct{}), make(chan error, 1)
+	go func() {
+		committed <- db.WithTx(context.Background(), func(q *Queries) error {
+			err := q.InsertProfile(context.Background(), InsertProfileParams{ID: anna, Name: "Anna"})
+			<-commit
+			return err
+		})
+	}()
+	synctest.Wait()
+	return commit, committed
+}
+
 func TestClose_RunningTransaction_WaitsUntilCommitted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "voice.db")
 	synctest.Test(t, func(t *testing.T) {
 		db := openDB(t, path)
-		commit := make(chan struct{})
-		committed, closed := make(chan error, 1), make(chan error, 1)
-		go func() {
-			committed <- db.WithTx(context.Background(), func(q *Queries) error {
-				err := q.InsertProfile(context.Background(), InsertProfileParams{ID: anna, Name: "Anna"})
-				<-commit
-				return err
-			})
-		}()
-		synctest.Wait()
+		commit, committed := holdTx(db)
+		closed, late := make(chan error, 1), make(chan error, 1)
 
 		go func() { closed <- db.Close(context.Background()) }()
 		synctest.Wait()
+		go func() {
+			late <- db.WithTx(context.Background(), func(q *Queries) error {
+				return q.InsertProfile(context.Background(), InsertProfileParams{ID: ben, Name: "Ben"})
+			})
+		}()
+		synctest.Wait()
 		assert.Empty(t, closed, "Close returned while a transaction ran")
+		assert.Len(t, late, 1, "a transaction that began after Close was not refused at once")
 
 		close(commit)
 		require.NoError(t, <-committed)
 		require.NoError(t, <-closed)
+		require.Error(t, <-late)
+	})
+
+	db := openDB(t, path)
+	defer closeDB(t, db)
+	inTx(t, db, func(ctx context.Context, q *Queries) error {
+		profiles, err := q.ListProfiles(ctx)
+		assert.Equal(t, []ListProfilesRow{{anna, "Anna"}}, profiles)
+		return err
+	})
+}
+
+func TestClose_ContextEnds_ReturnsWhileTransactionRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "voice.db")
+	synctest.Test(t, func(t *testing.T) {
+		db := openDB(t, path)
+		commit, committed := holdTx(db)
+		closed := make(chan error, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+
+		go func() { closed <- db.Close(ctx) }()
+		synctest.Wait()
+		assert.Empty(t, closed, "Close returned before its context ended")
+		cancel()
+		synctest.Wait()
+		assert.Len(t, closed, 1, "Close outlasted its context")
+		assert.Empty(t, committed)
+
+		close(commit)
+		require.NoError(t, <-committed)
+		require.ErrorIs(t, <-closed, context.Canceled)
 	})
 }
 
