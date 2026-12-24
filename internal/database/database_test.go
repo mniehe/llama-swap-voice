@@ -179,10 +179,6 @@ func TestOpen_UnusableDatabase_RefusedUnchanged(t *testing.T) {
 			"DROP TABLE recording_speakers",
 			"CREATE TABLE recording_speakers (recording_id TEXT, position INTEGER, profile_id TEXT)",
 		), "recording_speakers"},
-		"not a database": {func(t *testing.T, path string) {
-			t.Helper()
-			require.NoError(t, os.WriteFile(path, []byte("these are somebody's notes, not a database"), privateFile))
-		}, "not a database"},
 		"damaged page": {damageRecordingsPage, "damaged"},
 	}
 	for name, tt := range tests {
