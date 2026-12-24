@@ -173,6 +173,8 @@ func TestOpen_UnusableDatabase_RefusedUnchanged(t *testing.T) {
 		"dirty":               {statements("UPDATE schema_migrations SET dirty = 1"), "did not finish"},
 		"newer":               {statements("UPDATE schema_migrations SET version = 1000"), "newer"},
 		"no version":          {statements("DELETE FROM schema_migrations"), "version"},
+		"second version":      {statements("INSERT INTO schema_migrations VALUES (1000, 1)"), "2 version records"},
+		"malformed version":   {statements("UPDATE schema_migrations SET version = 'one'"), "version"},
 		"another application": {statements("DROP TABLE schema_migrations"), "version"},
 		"lost table":          {statements("DROP TABLE recording_speakers"), "recording_speakers"},
 		"lost constraints": {statements(

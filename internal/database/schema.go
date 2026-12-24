@@ -42,6 +42,15 @@ func checkContent(ctx context.Context, handle *sql.DB) error {
 		return nil
 	}
 
+	// golang-migrate reads one row and ignores any other.
+	var records int
+	if err := handle.QueryRowContext(ctx, "SELECT count(*) FROM "+sqlite.DefaultMigrationsTable).Scan(&records); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if records != 1 {
+		return fmt.Errorf("the file holds %d version records and needs exactly one", records)
+	}
+
 	var version uint
 	var dirty bool
 	if err := handle.QueryRowContext(ctx, "SELECT version, dirty FROM "+sqlite.DefaultMigrationsTable).Scan(&version, &dirty); err != nil {
@@ -93,7 +102,7 @@ func expectedSchema(ctx context.Context, version uint) (definitions map[string]s
 
 	err = migrator.Migrate(version)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("schema version %d is unknown: a newer release wrote the database", version)
+		return nil, fmt.Errorf("schema version %d is unknown to this release; a newer release may have written it", version)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("build reference schema: %w", err)
