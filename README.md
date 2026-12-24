@@ -463,6 +463,24 @@ The Go tests decode the service's own output with opus-tools and ffmpeg.
 They skip those checks when the tools are missing, so run them inside the
 development shell. `AGENTS.md` lists every verification step.
 
+### Metadata database
+
+`internal/database` stores recording metadata in SQLite. The service does not
+use it yet: recordings and their JSON files work as
+[docs/recordings.md](docs/recordings.md) describes.
+
+The schema is the numbered SQL files in `internal/database/migrations`, and
+sqlc writes the Go code from them and from `internal/database/queries`. After
+a change to either, regenerate the code and commit it:
+
+```sh
+nix develop -c sqlc generate
+```
+
+Add a new migration for each schema change once a release has used the
+database. An edit to a migration that has run makes the service refuse the
+databases it ran on.
+
 ### Voice preview
 
 Run the local Review and Library pages with synthetic recordings:
@@ -524,6 +542,17 @@ A binary of the service also includes
 links [libopus](https://opus-codec.org), which is BSD-3-Clause. The Review page uses [templ](https://github.com/a-h/templ) v0.3.1118 (MIT). It also embeds [htmx](https://htmx.org/) v2.0.8 (Zero-Clause BSD, 0BSD), with its licence in `internal/openai/reviewassets/HTMX-LICENSE`. The vendored `htmx.min.js` comes from `https://unpkg.com/htmx.org@2.0.8/dist/htmx.min.js` and has SHA-256 `22283ef68cb7545914f0a88a1bdedc7256a703d1d580c1d255217d0a50d31313`; it is not loaded by the Review page.
 
 After changing `internal/openai/review.templ`, regenerate and commit its Go output with `nix develop -c go run github.com/a-h/templ/cmd/templ@v0.3.1118 generate`. After a Go module change, regenerate `gomod2nix.toml` with `nix develop -c gomod2nix generate`.
+
+The metadata database, which the service binary does not include yet, adds
+these modules:
+
+- **MIT**: [golang-migrate](https://github.com/golang-migrate/migrate),
+  go-humanize, go-isatty and go-strftime.
+- **BSD-3-Clause**: [modernc.org/sqlite](https://gitlab.com/cznic/sqlite),
+  modernc.org/libc, modernc.org/mathutil, modernc.org/memory, google/uuid and
+  bigfft. The SQLite code in modernc.org/sqlite is in the public domain and
+  its sqlite-vec code is MIT. modernc.org/libc lists the licences of the code
+  it includes, such as musl (MIT), in its `LICENSE-3RD-PARTY.md`.
 
 The Qwen3 models are Apache-2.0. The Qwen team publishes them, and
 [ggml-org](https://huggingface.co/ggml-org) converts them to GGUF. The
