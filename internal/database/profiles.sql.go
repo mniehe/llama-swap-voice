@@ -146,3 +146,17 @@ func (q *Queries) RenameProfile(ctx context.Context, arg RenameProfileParams) (i
 	}
 	return result.RowsAffected()
 }
+
+const sumProfileBytes = `-- name: SumProfileBytes :one
+SELECT CAST(coalesce(sum(8 + octet_length(id) + octet_length(name)), 0) AS INTEGER) AS profile_bytes
+FROM profiles
+`
+
+// SumProfileBytes returns what the profiles count toward the dataset quota,
+// by the rule of ListRecordingSizes.
+func (q *Queries) SumProfileBytes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, sumProfileBytes)
+	var profile_bytes int64
+	err := row.Scan(&profile_bytes)
+	return profile_bytes, err
+}
