@@ -268,6 +268,7 @@ func TestCheckEdit_StoredReview_RefusesOnlyGrowthPastTheCap(t *testing.T) {
 	}{
 		"growth to the cap":      {total: maxStoreBytes - 1, stored: correction, text: correction + "."},
 		"growth past the cap":    {total: maxStoreBytes, stored: correction, text: correction + ".", wantErr: true, full: true},
+		"growth above the cap":   {total: maxStoreBytes + 100, stored: correction, text: correction + ".", wantErr: true, full: true},
 		"release past the cap":   {total: maxStoreBytes + 100, stored: correction, text: correction},
 		"shrinking past the cap": {total: maxStoreBytes + 100, stored: correction, text: ""},
 		"sizes that overflow":    {total: math.MaxInt64, stored: correction, text: correction + ".", wantErr: true},
