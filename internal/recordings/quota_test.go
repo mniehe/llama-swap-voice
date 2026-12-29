@@ -105,14 +105,15 @@ func TestDatasetTotal_SharedProfileAndNULTexts_CountsEveryStoredByteOnce(t *test
 	second := first
 	second.ID, second.Keep, second.AudioBytes = "é\x00second", false, 4280
 	shared := database.InsertProfileParams{ID: "é\x00shared", Name: "é\x00Anna"}
-	unassigned := database.InsertProfileParams{ID: "é\x00unassigned", Name: "é\x00Ben"}
+	other := database.InsertProfileParams{ID: "é\x00other", Name: "é\x00Ben"}
 
 	var got int64
 	inQuotaTx(t, db, func(ctx context.Context, q *database.Queries) error {
 		require.NoError(t, errors.Join(
 			q.InsertRecording(ctx, first), q.InsertRecording(ctx, second),
-			q.InsertProfile(ctx, shared), q.InsertProfile(ctx, unassigned),
+			q.InsertProfile(ctx, shared), q.InsertProfile(ctx, other),
 			q.InsertSpeaker(ctx, database.InsertSpeakerParams{RecordingID: first.ID, ProfileID: shared.ID}),
+			q.InsertSpeaker(ctx, database.InsertSpeakerParams{RecordingID: first.ID, Position: 1, ProfileID: other.ID}),
 			q.InsertSpeaker(ctx, database.InsertSpeakerParams{RecordingID: second.ID, ProfileID: shared.ID}),
 		))
 		measured, err := measureDataset(ctx, q, unreclaimed)
@@ -128,7 +129,8 @@ func TestDatasetTotal_SharedProfileAndNULTexts_CountsEveryStoredByteOnce(t *test
 			len(recording.Validation) + len(recording.CorrectText) + len(recording.Revision)
 		want += len(recording.ID) + len(shared.ID) + 8
 	}
-	want += len(shared.ID) + len(shared.Name) + 8 + len(unassigned.ID) + len(unassigned.Name) + 8
+	want += len(first.ID) + len(other.ID) + 8
+	want += len(shared.ID) + len(shared.Name) + 8 + len(other.ID) + len(other.Name) + 8
 	assert.EqualValues(t, want, got)
 }
 
