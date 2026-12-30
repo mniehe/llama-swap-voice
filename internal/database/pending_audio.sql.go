@@ -34,8 +34,25 @@ func (q *Queries) CountRecovery(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
+const identifyPendingAudio = `-- name: IdentifyPendingAudio :execrows
+UPDATE pending_audio SET identity = ? WHERE id = ?
+`
+
+type IdentifyPendingAudioParams struct {
+	Identity string
+	ID       string
+}
+
+func (q *Queries) IdentifyPendingAudio(ctx context.Context, arg IdentifyPendingAudioParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, identifyPendingAudio, arg.Identity, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const listPendingAudio = `-- name: ListPendingAudio :many
-SELECT id, kind, audio_bytes, sha256 FROM pending_audio ORDER BY id
+SELECT id, kind, audio_bytes, sha256, identity FROM pending_audio ORDER BY id
 `
 
 func (q *Queries) ListPendingAudio(ctx context.Context) ([]PendingAudio, error) {
@@ -52,6 +69,7 @@ func (q *Queries) ListPendingAudio(ctx context.Context) ([]PendingAudio, error) 
 			&i.Kind,
 			&i.AudioBytes,
 			&i.Sha256,
+			&i.Identity,
 		); err != nil {
 			return nil, err
 		}
@@ -67,23 +85,29 @@ func (q *Queries) ListPendingAudio(ctx context.Context) ([]PendingAudio, error) 
 }
 
 const markAudioDeleted = `-- name: MarkAudioDeleted :one
-INSERT INTO pending_audio (id, kind, audio_bytes, sha256)
-SELECT recordings.id, 'deletion', recordings.audio_bytes, recordings.audio_sha256
+INSERT INTO pending_audio (id, kind, audio_bytes, sha256, identity)
+SELECT recordings.id, 'deletion', recordings.audio_bytes, recordings.audio_sha256, ?1
 FROM recordings
-WHERE recordings.id = ?
-RETURNING id, kind, audio_bytes, sha256
+WHERE recordings.id = ?2
+RETURNING id, kind, audio_bytes, sha256, identity
 `
+
+type MarkAudioDeletedParams struct {
+	Identity string
+	ID       string
+}
 
 // MarkAudioDeleted records that the audio of a recording is to be deleted.
 // The same transaction deletes the recording.
-func (q *Queries) MarkAudioDeleted(ctx context.Context, id string) (PendingAudio, error) {
-	row := q.db.QueryRowContext(ctx, markAudioDeleted, id)
+func (q *Queries) MarkAudioDeleted(ctx context.Context, arg MarkAudioDeletedParams) (PendingAudio, error) {
+	row := q.db.QueryRowContext(ctx, markAudioDeleted, arg.Identity, arg.ID)
 	var i PendingAudio
 	err := row.Scan(
 		&i.ID,
 		&i.Kind,
 		&i.AudioBytes,
 		&i.Sha256,
+		&i.Identity,
 	)
 	return i, err
 }

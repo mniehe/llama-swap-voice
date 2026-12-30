@@ -20,6 +20,8 @@ const (
 	audioName    = "audio"
 	audioSuffix  = ".opus"
 	stagedSuffix = ".tmp"
+	// witnessSuffix ends the second name that proves whose an audio file is.
+	witnessSuffix = ".witness"
 
 	dirMode  = 0o700
 	fileMode = 0o600
@@ -222,15 +224,48 @@ func stagedName(p *database.PendingAudio) string {
 	return p.ID + "." + hex.EncodeToString(p.Sha256) + stagedSuffix
 }
 
+// witnessName is a second name of the file that the archive wrote for id. It
+// lasts as long as that file. A file that somebody else puts at another name
+// is not the same file, whatever it holds.
+func witnessName(id string) string { return id + witnessSuffix }
+
+// namesOf returns every name that p's file can have.
+func namesOf(p *database.PendingAudio) []string {
+	if p.Kind == deletion {
+		return []string{liveName(p.ID), witnessName(p.ID)}
+	}
+	return []string{liveName(p.ID), stagedName(p), witnessName(p.ID)}
+}
+
+// identityOf tells the file that info describes from every other file. The
+// system gives the inode number of a deleted file to a new one, so the time of
+// the last write is a part of it too.
+func identityOf(info fs.FileInfo) (string, error) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", fmt.Errorf("the system does not tell the inode of %s", info.Name())
+	}
+	return fmt.Sprintf("%d-%d", stat.Ino, info.ModTime().UnixNano()), nil
+}
+
+// lstat returns nil when nothing has the name.
+func (d *audioDir) lstat(name string) (fs.FileInfo, error) {
+	info, err := d.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return info, err
+}
+
 // requireFree refuses to reserve an id while anything has one of its names.
 func (d *audioDir) requireFree(p *database.PendingAudio) error {
-	for _, name := range []string{liveName(p.ID), stagedName(p)} {
-		_, err := d.root.Lstat(name)
-		if err == nil {
-			return fmt.Errorf("%w: %s exists", ErrIDTaken, name)
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
+	for _, name := range namesOf(p) {
+		info, err := d.lstat(name)
+		if err != nil {
 			return err
+		}
+		if info != nil {
+			return fmt.Errorf("%w: %s exists", ErrIDTaken, name)
 		}
 	}
 	return nil
@@ -239,28 +274,52 @@ func (d *audioDir) requireFree(p *database.PendingAudio) error {
 // publish writes the reserved audio and gives it its live name once it is
 // whole. A link never replaces a file, which a rename would.
 //
-// The staged file goes whether or not publishing succeeds. While publish holds
-// it open, the file is known to be the archive's however little of it is
-// written; after a crash only a whole one can be told from a stranger's.
+// It sets p.Identity from the open file, also when it fails after creating
+// it, and leaves what it made to the cleanup.
 func (d *audioDir) publish(p *database.PendingAudio, opus []byte) error {
-	staged := stagedName(p)
 	if err := d.step("create"); err != nil {
 		return err
 	}
-	file, err := d.root.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	file, err := d.root.OpenFile(stagedName(p), os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
 	if err != nil {
 		return err
 	}
 
-	err = d.fill(file, opus)
-	if err == nil {
-		err = d.link(staged, file, liveName(p.ID))
+	err = d.place(p, file, opus)
+	info, statErr := file.Stat()
+	if statErr == nil {
+		p.Identity, statErr = identityOf(info)
 	}
-	err = errors.Join(err, d.unlinkOwn(staged, file), file.Close())
-	if err != nil {
+	return errors.Join(err, statErr, file.Close())
+}
+
+func (d *audioDir) place(p *database.PendingAudio, file *os.File, opus []byte) error {
+	staged, live, witness := stagedName(p), liveName(p.ID), witnessName(p.ID)
+	// Before the first byte, so that a crash during the write leaves a file
+	// that is known to be the archive's.
+	if err := d.link("witness", file, staged, witness); err != nil {
 		return err
 	}
-	return d.sync()
+	if err := d.fill(file, opus); err != nil {
+		return err
+	}
+	if err := d.link("link", file, staged, live); err != nil {
+		return err
+	}
+
+	if err := d.step("unlink"); err != nil {
+		return err
+	}
+	if err := d.requireOwn(staged, file); err != nil {
+		return err
+	}
+	if err := d.root.Remove(staged); err != nil {
+		return err
+	}
+	if err := d.sync(); err != nil {
+		return err
+	}
+	return errors.Join(d.requireOwn(live, file), d.requireOwn(witness, file))
 }
 
 func (d *audioDir) fill(file *os.File, opus []byte) error {
@@ -276,21 +335,15 @@ func (d *audioDir) fill(file *os.File, opus []byte) error {
 	return file.Sync()
 }
 
-func (d *audioDir) link(staged string, file *os.File, live string) error {
-	if err := d.step("link"); err != nil {
+// link gives the open file, which has the name from, the name to as well.
+func (d *audioDir) link(step string, file *os.File, from, to string) error {
+	if err := d.step(step); err != nil {
 		return err
 	}
-	if err := d.requireOwn(staged, file); err != nil {
+	if err := d.requireOwn(from, file); err != nil {
 		return err
 	}
-	return d.root.Link(staged, live)
-}
-
-func (d *audioDir) unlinkOwn(name string, file *os.File) error {
-	if err := d.requireOwn(name, file); err != nil {
-		return err
-	}
-	return d.unlink(name)
+	return d.root.Link(from, to)
 }
 
 // requireOwn checks that name still is the open file.
@@ -304,16 +357,9 @@ func (d *audioDir) requireOwn(name string, file *os.File) error {
 		return err
 	}
 	if !os.SameFile(own, found) {
-		return fmt.Errorf("%s is left alone: another file replaced it", name)
+		return fmt.Errorf("another file replaced %s", name)
 	}
 	return nil
-}
-
-func (d *audioDir) unlink(name string) error {
-	if err := d.step("unlink"); err != nil {
-		return err
-	}
-	return d.root.Remove(name)
 }
 
 func (d *audioDir) sync() error {
@@ -334,34 +380,98 @@ func (d *audioDir) checkLive(rec *database.ListRecordingAudioRow) error {
 	if err != nil {
 		return err
 	}
-	if err := requirePrivateFile(name, info); err != nil {
+	if privateErr := requirePrivateFile(name, info); privateErr != nil {
+		return privateErr
+	}
+	witness, err := d.root.Lstat(witnessName(rec.ID))
+	if err != nil {
 		return err
+	}
+	if !os.SameFile(info, witness) {
+		return fmt.Errorf("%s and %s are not one file: another file replaced one of them, or a copy of the archive did not keep hard links", name, witnessName(rec.ID))
 	}
 	return d.verify(name, info, rec.AudioBytes, rec.AudioSha256)
 }
 
-// remove deletes the files that p stands for. It succeeds when they are gone
-// already, and leaves a file whose content is not p's audio.
-func (d *audioDir) remove(p *database.PendingAudio) error {
-	err := d.removeVerified(liveName(p.ID), p)
-	if p.Kind == creation {
-		err = errors.Join(err, d.removeVerified(stagedName(p), p))
+// identify returns the identity of p's file when the witness proves it by
+// being the same file as another of p's names, and nothing otherwise.
+func (d *audioDir) identify(p *database.PendingAudio) (string, error) {
+	witness, err := d.lstat(witnessName(p.ID))
+	if err != nil || witness == nil {
+		return "", err
 	}
-	return err
+	for _, name := range namesOf(p) {
+		if name == witnessName(p.ID) {
+			continue
+		}
+		info, err := d.lstat(name)
+		if err != nil {
+			return "", err
+		}
+		if info != nil && os.SameFile(info, witness) {
+			return identityOf(witness)
+		}
+	}
+	return "", nil
 }
 
-func (d *audioDir) removeVerified(name string, p *database.PendingAudio) error {
-	info, err := d.root.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+// remove deletes the file that p stands for from all of its names. It
+// succeeds when they are free already. A name that anything else has stops
+// it, and it looks at all of them again before each deletion.
+func (d *audioDir) remove(p *database.PendingAudio) error {
+	for {
+		if err := d.step("unlink"); err != nil {
+			return err
+		}
+		name, err := d.nextOwned(p)
+		if err != nil || name == "" {
+			return err
+		}
+		if err := d.root.Remove(name); err != nil {
+			return err
+		}
 	}
+}
+
+// nextOwned returns the first name that p's file has, once it has checked that
+// no other file has one of p's names.
+func (d *audioDir) nextOwned(p *database.PendingAudio) (first string, err error) {
+	for _, name := range namesOf(p) {
+		info, err := d.lstat(name)
+		if err != nil {
+			return "", err
+		}
+		if info == nil {
+			continue
+		}
+		if err := d.requireOwned(p, name, info); err != nil {
+			return "", fmt.Errorf("%s is left alone: %w", name, err)
+		}
+		if first == "" {
+			first = name
+		}
+	}
+	return first, nil
+}
+
+// requireOwned checks that name, which info describes, is the file that the
+// archive wrote for p.
+func (d *audioDir) requireOwned(p *database.PendingAudio, name string, info fs.FileInfo) error {
+	if p.Identity == "" {
+		return errors.New("nothing proves that the archive wrote it")
+	}
+	identity, err := identityOf(info)
 	if err != nil {
 		return err
 	}
-	if err := d.verify(name, info, p.AudioBytes, p.Sha256); err != nil {
-		return fmt.Errorf("%s is left alone: %w", name, err)
+	if identity != p.Identity {
+		return errors.New("it is not the file that the archive wrote, or was changed since")
 	}
-	return d.unlink(name)
+	if p.Kind == creation && name != liveName(p.ID) {
+		// It may be half written.
+		return nil
+	}
+	return d.verify(name, info, p.AudioBytes, p.Sha256)
 }
 
 // verify checks that name, which info describes, is a file with exactly the

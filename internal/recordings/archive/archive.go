@@ -4,13 +4,19 @@
 //
 // A row of pending_audio stands for every audio file that no recording refers
 // to. It is written before the file can be stranded and cleared after the
-// file is durably gone. Recovery deletes only what such a row names, and only
-// a file whose content has the row's size and digest.
+// file is durably gone. Recovery deletes only what such a row names.
+//
+// The same content does not make a file the archive's. Each audio file has a
+// second hard link, audio/<id>.witness, from before its first byte until it is
+// deleted. A name of the audio that is the same file as its witness is the
+// archive's own. A pending row records which file that is, and that record is
+// committed before the first of the names goes, because afterwards the names
+// prove nothing.
 //
 // The archive relies on being the only writer of its directory. A lock keeps
 // a second archive out, and the permissions keep other users out. Nothing
 // stops another program of the same user from replacing a file between the
-// check of its content and its deletion.
+// last check of it and its deletion.
 package archive
 
 import (
@@ -76,6 +82,9 @@ type Archive struct {
 	// suspended is set when a commit failed. What the database then says may
 	// not survive a power loss, so no file is deleted on the strength of it.
 	suspended bool
+	// committed runs after each commit that succeeded, and an error from it
+	// hides that success from the archive. Only tests set it.
+	committed func() error
 }
 
 // Create starts an archive in dir, which must be empty or missing; its parent
@@ -199,7 +208,7 @@ func (a *Archive) Add(ctx context.Context, rec *database.InsertRecordingParams, 
 	if errors.Is(err, ErrUncertain) {
 		return err
 	}
-	return errors.Join(err, a.reclaim(ctx, []database.PendingAudio{reserved}))
+	return errors.Join(err, a.abandon(ctx, &reserved))
 }
 
 // Delete deletes the recording id and then its audio.
@@ -215,7 +224,7 @@ func (a *Archive) Delete(ctx context.Context, id string) error {
 
 	var deleted database.PendingAudio
 	err := a.change(ctx, func(ctx context.Context, q *database.Queries) (deleteErr error) {
-		deleted, deleteErr = deleteRow(ctx, q, id)
+		deleted, deleteErr = a.deleteRow(ctx, q, id)
 		return deleteErr
 	})
 	if err != nil {
@@ -259,7 +268,8 @@ func (a *Archive) reopen(ctx context.Context) ([]database.PendingAudio, error) {
 }
 
 // settle checks the archive and returns the pending rows, on which files may
-// be deleted from then on.
+// be deleted from then on. It records the identity of each file that its
+// witness still proves.
 //
 // SQLite commits by deleting its journal and then syncing the directory. When
 // that sync failed, or the process died before it, the change is visible and
@@ -276,16 +286,51 @@ func (a *Archive) settle(ctx context.Context) ([]database.PendingAudio, error) {
 
 	err = a.change(ctx, func(ctx context.Context, q *database.Queries) error {
 		changed, countErr := q.CountRecovery(ctx)
-		if countErr == nil && changed != 1 {
+		if countErr != nil {
+			return countErr
+		}
+		if changed != 1 {
 			return fmt.Errorf("the database holds %d rows to count recoveries and needs exactly one", changed)
 		}
-		return countErr
+		return a.identifyRows(ctx, q, pending)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("commit before the cleanup: %w", err)
 	}
 	a.suspended = false
 	return pending, nil
+}
+
+// identifyRows records in the pending rows which files their witnesses prove.
+// An identity that a row has already stays, because the names that proved it
+// may be gone.
+func (a *Archive) identifyRows(ctx context.Context, q *database.Queries, pending []database.PendingAudio) error {
+	for i := range pending {
+		p := &pending[i]
+		if p.Identity != "" {
+			continue
+		}
+		identity, err := a.home.audio.identify(p)
+		if err != nil {
+			return err
+		}
+		if identity == "" {
+			continue
+		}
+		if err := recordIdentity(ctx, q, p.ID, identity); err != nil {
+			return err
+		}
+		p.Identity = identity
+	}
+	return nil
+}
+
+func recordIdentity(ctx context.Context, q *database.Queries, id, identity string) error {
+	changed, err := q.IdentifyPendingAudio(ctx, database.IdentifyPendingAudioParams{ID: id, Identity: identity})
+	if err == nil && changed != 1 {
+		return fmt.Errorf("no pending row for %s", id)
+	}
+	return err
 }
 
 // UnreclaimedBytes returns the full size of the audio that a pending row
@@ -344,7 +389,7 @@ func (a *Archive) makeLive(ctx context.Context, rec *database.InsertRecordingPar
 			return errors.New("the admission deletes the recording it admits")
 		}
 		for _, id := range victims {
-			row, deleteErr := deleteRow(ctx, q, id)
+			row, deleteErr := a.deleteRow(ctx, q, id)
 			if deleteErr != nil {
 				return fmt.Errorf("make room by deleting %q: %w", id, deleteErr)
 			}
@@ -366,9 +411,15 @@ func sizesIn(ctx context.Context, q *database.Queries) (sizes Sizes, err error) 
 	return sizes, err
 }
 
-// deleteRow replaces the recording id by a pending row for its audio.
-func deleteRow(ctx context.Context, q *database.Queries, id string) (database.PendingAudio, error) {
-	row, err := q.MarkAudioDeleted(ctx, id)
+// deleteRow replaces the recording id by a pending row for its audio, which
+// records the audio's identity while its names still prove it.
+func (a *Archive) deleteRow(ctx context.Context, q *database.Queries, id string) (database.PendingAudio, error) {
+	identity, err := a.home.audio.identify(&database.PendingAudio{ID: id, Kind: deletion})
+	if err != nil {
+		return database.PendingAudio{}, err
+	}
+
+	row, err := q.MarkAudioDeleted(ctx, database.MarkAudioDeletedParams{ID: id, Identity: identity})
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, ErrNotFound
 	}
@@ -398,6 +449,9 @@ func (a *Archive) change(ctx context.Context, fn func(context.Context, *database
 		committing = true
 		return nil
 	})
+	if err == nil && a.committed != nil {
+		err = a.committed()
+	}
 	if err != nil && committing {
 		a.suspended = true
 		return fmt.Errorf("%w: %w", ErrUncertain, err)
@@ -452,6 +506,20 @@ func (a *Archive) reclaimDeleted(ctx context.Context, deleted []database.Pending
 		return fmt.Errorf("%w: %w", ErrCleanupPending, err)
 	}
 	return nil
+}
+
+// abandon deletes what publish made for a recording that was not added.
+func (a *Archive) abandon(ctx context.Context, p *database.PendingAudio) error {
+	if p.Identity != "" {
+		err := a.change(context.WithoutCancel(ctx), func(ctx context.Context, q *database.Queries) error {
+			return recordIdentity(ctx, q, p.ID, p.Identity)
+		})
+		if err != nil {
+			// Not wrapped, for the reason that reclaim gives.
+			return fmt.Errorf("record the file to delete: %v", err)
+		}
+	}
+	return a.reclaim(ctx, []database.PendingAudio{*p})
 }
 
 // reclaim deletes the files of pending rows and then clears the rows. A row
