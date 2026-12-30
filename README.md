@@ -474,41 +474,64 @@ audio/<id>.opus                audio of a recording
 audio/<id>.<sha256>.tmp        audio that is being written
 ```
 
-A row of the `pending_audio` table stands for each audio file that no
-recording refers to. The archive writes the row before it makes the file and
-clears it after the file is durably gone, so an interruption loses track of
-nothing:
+A row of the `pending_audio` table stands for the audio that no recording
+refers to. The archive writes the row before it makes the file and clears it
+after the file is durably gone, so an interruption loses track of nothing:
 
 ```mermaid
 flowchart TD
     A[Commit a pending row with the size and digest] --> B[Write and sync the .tmp file]
-    B --> C[Link it to its final name, sync the directory]
+    B --> C[Link it to its final name, remove the .tmp name, sync the directory]
     C --> D{Transaction: clear the row, insert the recording, ask the admission}
     D -->|committed| E[Recording is live]
-    D -->|rolled back| G
-    D -->|outcome unreadable| R[Every file stays until recovery]
-    E --> F[Transaction: replace the recording by a pending row]
-    F --> G[Delete the files, sync the directory]
+    D -->|refused| G
+    D -->|commit failed| S
+    E --> F{Transaction: replace the recording by a pending row}
+    F -->|committed| G[Delete the files that have the recorded content, sync the directory]
+    F -->|commit failed| S
     G --> H[Clear the pending row]
-    R --> S[Recovery reads the database]
-    S -->|recording| E
-    S -->|pending row| G
+    S[Suspended: every file stays] --> R[Recover: reopen the database, verify the live audio, commit]
+    R --> G
 ```
 
-- `Create` accepts only an empty or missing directory. `Open` refuses a
-  directory without a database, one that other users can access, and one whose
-  audio does not match its recordings. It deletes nothing before these checks
-  pass. If a process stops during `Create`, delete the directory and create it
-  again; it holds no recording.
-- One process uses an archive at a time. A second `Open` fails.
-- Recovery runs in `Open` and `Recover`, and deletes only files that a pending
-  row names. It checks the content of audio that was being saved, and the size
-  of audio whose recording is deleted. A file that does not match stays, and so
-  does its row, until somebody removes the file.
-- The error of a change tells its outcome. No error and `ErrCleanupPending`
-  mean that the change is committed, `ErrUncertain` that it may be, and any
-  other error that it is not. `UnreclaimedBytes` returns the size of the audio
-  that is still to be deleted.
+`Create` accepts only an empty or missing directory. `Open` refuses a directory
+without a database, one that other users can access, and one in which the audio
+of a recording is missing or differs from the stored digest. It deletes nothing
+before these checks pass, and it reads every audio file to make them.
+
+The error of a change tells its outcome:
+
+| Error | The change | What to do |
+|---|---|---|
+| none | is committed | |
+| `ErrCleanupPending` | is committed, and deleted audio remains | `Recover` retries the cleanup |
+| `ErrUncertain` | may be committed; the archive is suspended | `Recover`, then read the recording |
+| `ErrSuspended` | is not committed, because an earlier commit failed | `Recover` |
+| any other | is not committed | |
+
+#### What recovery deletes
+
+Recovery runs in `Open` and `Recover`. It deletes a file only when a pending row
+names it and its size and SHA-256 are the recorded ones:
+
+- **A file with other content stays**, and so does its row. This includes a
+  `.tmp` file that a crash left half written, because nothing proves that the
+  archive wrote it. `Recover` returns an error that names the file. Once somebody
+  has looked at it and moved it away, the next recovery clears the row.
+- **After a failed commit nothing is deleted** until the database is reopened,
+  the live audio is verified and a new commit succeeds. The database can show a
+  change that a power loss would still undo, and that commit rules it out.
+- **A recording from schema version 1 has no digest.** The database upgrade keeps
+  it, but the archive refuses to open with it, because nothing proves which file
+  is its audio.
+- **An interrupted `Create`** leaves a directory that neither `Create` nor `Open`
+  accepts. The archive does not clean it up. Look at what the directory holds
+  before you decide what to do with it.
+
+The archive relies on being the only writer of its directory. A lock refuses a
+second archive, and private permissions keep other users out. Another program of
+the same user can still replace a file between the check of its content and its
+deletion.
 
 ### Metadata database
 
@@ -542,11 +565,17 @@ the data, and `internal/recordings/quota.go` adds it up and applies the limit:
 | Audio of each recording | `audio_bytes`, the length of its Opus file |
 | Each text in a row of `recordings`, `profiles` or `recording_speakers` | its length in UTF-8 bytes, a NUL included |
 | Each integer in those rows | 8 bytes; `keep` takes 1 |
-| Managed files that no recording refers to and that are not deleted yet | their length, from `SumPendingAudioBytes` |
+| Audio of each row of `pending_audio` | `audio_bytes`, from `SumPendingAudioBytes` |
 
 Every row counts once, and a text that several rows repeat, such as a profile
 id, counts in each. A negative size or a sum that overflows is an error, and
 the change is refused.
+
+A row of `pending_audio` reserves the full size of its audio once, from before
+the first byte is written until the files are durably gone. It is not a
+measurement of the disk: the files may be partly written, or deleted already. A
+recording that is being saved moves from its pending row to its own row in one
+transaction, so it never counts twice.
 
 Each check runs in the transaction that makes the change, and the caller rolls
 that transaction back when the check returns an error:
@@ -560,8 +589,8 @@ that transaction back when the check returns an error:
   and no recording is deleted for it. An edit that does not make the data
   larger always passes, and so does setting or clearing `keep`.
 
-Leave free disk space beyond the 1 GiB. The quota does not count SQLite's own
-overhead, its indexes, the free pages it keeps for reuse, or temporary space:
+Leave free disk space beyond the 1 GiB. The quota does not count the 32-byte
+digest of each audio file, SQLite's own overhead, its indexes, the free pages it keeps for reuse, or temporary space:
 the rollback journal, which can grow as large as the pages a transaction
 changes, and files that are still being written.
 
