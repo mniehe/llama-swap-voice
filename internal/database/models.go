@@ -4,6 +4,12 @@
 
 package database
 
+type PendingAudio struct {
+	ID         string
+	AudioBytes int64
+	Sha256     []byte
+}
+
 type Profile struct {
 	Position int64
 	ID       string

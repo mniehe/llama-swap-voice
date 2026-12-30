@@ -29,6 +29,16 @@ const (
 
 var errClosed = errors.New("the database is closed")
 
+// origin says which files an open accepts.
+type origin int
+
+const (
+	// newOrExisting starts a database when the file is missing or empty.
+	newOrExisting origin = iota
+	// existingOnly refuses both.
+	existingOnly
+)
+
 // DB is an open database. It has one connection, so transactions run one at
 // a time.
 type DB struct {
@@ -50,6 +60,16 @@ type DB struct {
 // migration did not finish, one from a newer release and one that is not this
 // package's. It leaves the content of a refused file as it was.
 func Open(ctx context.Context, path string) (*DB, error) {
+	return open(ctx, path, newOrExisting)
+}
+
+// OpenExisting is Open for a database that must be there already. It refuses
+// a missing file and one that holds no schema, and creates nothing.
+func OpenExisting(ctx context.Context, path string) (*DB, error) {
+	return open(ctx, path, existingOnly)
+}
+
+func open(ctx context.Context, path string, from origin) (*DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("open database %s: %w", path, err)
 	}
@@ -59,7 +79,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 
-	if privateErr := makePrivate(path); privateErr != nil {
+	if privateErr := makePrivate(path, from); privateErr != nil {
 		return nil, fmt.Errorf("open database: %w", privateErr)
 	}
 
@@ -69,24 +89,27 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	}
 	handle.SetMaxOpenConns(1)
 
-	if err := prepare(ctx, handle); err != nil {
+	if err := prepare(ctx, handle, from); err != nil {
 		return nil, errors.Join(fmt.Errorf("open database %s: %w", path, err), handle.Close())
 	}
 
 	return &DB{sql: handle, turn: make(chan struct{}, 1), closing: make(chan struct{})}, nil
 }
 
-// makePrivate leaves a regular file at path that only its owner can access.
+// makePrivate leaves a regular file at path that only its owner can access,
+// and creates it unless from refuses that.
 // SQLite would create the file readable by everyone, and it gives a journal
 // the permissions of the database.
-func makePrivate(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
-		return fmt.Errorf("create database directory: %w", err)
+func makePrivate(path string, from origin) error {
+	if from == newOrExisting {
+		if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
+			return fmt.Errorf("create database directory: %w", err)
+		}
 	}
 
 	info, err := os.Lstat(path)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && from == newOrExisting:
 		file, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
 		if createErr != nil {
 			return createErr
@@ -113,7 +136,10 @@ func dataSource(path string) string {
 		// A transaction that reads before it writes takes the write lock at
 		// its start, or it could fail half way against another process.
 		"_txlock": {"immediate"},
-		"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "secure_delete(1)"},
+		// EXTRA syncs the directory after a commit deletes the journal. With the
+		// default, a power loss could bring the journal back and undo a commit
+		// that a caller has already acted on by deleting files.
+		"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "secure_delete(1)", "synchronous(EXTRA)"},
 	}
 	source := url.URL{Scheme: "file", Path: path, RawQuery: settings.Encode()}
 	return source.String()
@@ -121,8 +147,8 @@ func dataSource(path string) string {
 
 // prepare checks the database before it writes anything, then brings it to
 // the current journal mode and schema.
-func prepare(ctx context.Context, handle *sql.DB) error {
-	if err := checkContent(ctx, handle); err != nil {
+func prepare(ctx context.Context, handle *sql.DB, from origin) error {
+	if err := checkContent(ctx, handle, from); err != nil {
 		return err
 	}
 

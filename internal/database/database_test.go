@@ -30,6 +30,9 @@ const (
 	ben  = "0b7d2e4a653f9a1c"
 	cleo = "7d2e4a653f9a1c0b"
 
+	// synchronousExtra is SQLite's number for synchronous=EXTRA.
+	synchronousExtra = 3
+
 	privateDir  = 0o700
 	privateFile = 0o600
 	sharedFile  = 0o644
@@ -222,6 +225,48 @@ func damageRecordingsPage(t *testing.T, path string) {
 	require.NoError(t, errors.Join(err, file.Close()))
 }
 
+// openVersionOne creates the database as the release with migration 1 alone
+// left it.
+func openVersionOne(t *testing.T, path string) *DB {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, nil, privateFile))
+	handle, err := sql.Open(driverName, dataSource(path))
+	require.NoError(t, err)
+	handle.SetMaxOpenConns(1)
+	migrator, err := newMigrator(handle)
+	require.NoError(t, err)
+	require.NoError(t, migrator.Migrate(1))
+	return &DB{sql: handle, turn: make(chan struct{}, 1), closing: make(chan struct{})}
+}
+
+func TestOpen_VersionOneDatabase_UpgradedWithItsData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "voice.db")
+	reviewed := newRecording(recordingID, finished)
+	reviewed.Validation, reviewed.CorrectText, reviewed.Keep = corrected, "Turn on the lights.", true
+	old := openVersionOne(t, path)
+	insertRecordings(t, old, reviewed)
+	inTx(t, old, func(ctx context.Context, q *Queries) error {
+		require.NoError(t, q.InsertProfile(ctx, InsertProfileParams{ID: anna, Name: "Anna"}))
+		return q.InsertSpeaker(ctx, InsertSpeakerParams{RecordingID: recordingID, ProfileID: anna})
+	})
+	closeDB(t, old)
+
+	db := openDB(t, path)
+	defer closeDB(t, db)
+
+	assert.Equal(t, Recording(reviewed), storedRecording(t, db, recordingID))
+	inTx(t, db, func(ctx context.Context, q *Queries) error {
+		speakers, err := q.ListSpeakers(ctx, recordingID)
+		assert.Equal(t, []ListSpeakersRow{{anna, "Anna"}}, speakers)
+		return err
+	})
+	inTx(t, db, func(ctx context.Context, q *Queries) error {
+		pending, err := q.SumPendingAudioBytes(ctx)
+		assert.Zero(t, pending)
+		return err
+	})
+}
+
 func TestOpen_Symlink_RefusedTargetUntouched(t *testing.T) {
 	dir := t.TempDir()
 	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "voice.db")
@@ -249,6 +294,12 @@ func TestOpen_WALFileAndNewConnection_KeepSettings(t *testing.T) {
 	conn, err := db.sql.Conn(t.Context())
 	require.NoError(t, err)
 	require.ErrorIs(t, conn.Raw(func(any) error { return driver.ErrBadConn }), driver.ErrBadConn)
+
+	// A power loss after a commit cannot be staged here, so this reads the
+	// setting that makes the commit survive one.
+	var synchronous int
+	require.NoError(t, db.sql.QueryRowContext(t.Context(), "PRAGMA synchronous").Scan(&synchronous))
+	assert.Equal(t, synchronousExtra, synchronous)
 
 	inTx(t, db, func(ctx context.Context, q *Queries) error {
 		require.NoError(t, q.InsertRecording(ctx, newRecording(recordingID, finished)))
