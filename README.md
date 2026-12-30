@@ -463,10 +463,57 @@ The Go tests decode the service's own output with opus-tools and ffmpeg.
 They skip those checks when the tools are missing, so run them inside the
 development shell. `AGENTS.md` lists every verification step.
 
+### Recording archive
+
+`internal/recordings/archive` keeps recordings in one private directory. The
+service does not use it yet.
+
+```
+recordings.sqlite              metadata, through internal/database
+audio/<id>.opus                audio of a recording
+audio/<id>.<sha256>.tmp        audio that is being written
+```
+
+A row of the `pending_audio` table stands for each audio file that no
+recording refers to. The archive writes the row before it makes the file and
+clears it after the file is durably gone, so an interruption loses track of
+nothing:
+
+```mermaid
+flowchart TD
+    A[Commit a pending row with the size and digest] --> B[Write and sync the .tmp file]
+    B --> C[Link it to its final name, sync the directory]
+    C --> D{Transaction: clear the row, insert the recording, ask the admission}
+    D -->|committed| E[Recording is live]
+    D -->|rolled back| G
+    D -->|outcome unreadable| R[Every file stays until recovery]
+    E --> F[Transaction: replace the recording by a pending row]
+    F --> G[Delete the files, sync the directory]
+    G --> H[Clear the pending row]
+    R --> S[Recovery reads the database]
+    S -->|recording| E
+    S -->|pending row| G
+```
+
+- `Create` accepts only an empty or missing directory. `Open` refuses a
+  directory without a database, one that other users can access, and one whose
+  audio does not match its recordings. It deletes nothing before these checks
+  pass. If a process stops during `Create`, delete the directory and create it
+  again; it holds no recording.
+- One process uses an archive at a time. A second `Open` fails.
+- Recovery runs in `Open` and `Recover`, and deletes only files that a pending
+  row names. It checks the content of audio that was being saved, and the size
+  of audio whose recording is deleted. A file that does not match stays, and so
+  does its row, until somebody removes the file.
+- The error of a change tells its outcome. No error and `ErrCleanupPending`
+  mean that the change is committed, `ErrUncertain` that it may be, and any
+  other error that it is not. `UnreclaimedBytes` returns the size of the audio
+  that is still to be deleted.
+
 ### Metadata database
 
-`internal/database` stores recording metadata in SQLite. The service does not
-use it yet: recordings and their JSON files work as
+`internal/database` stores recording metadata in SQLite for the archive. The
+service does not use it yet: recordings and their JSON files work as
 [docs/recordings.md](docs/recordings.md) describes.
 
 The schema is the numbered SQL files in `internal/database/migrations`, and
@@ -495,7 +542,7 @@ the data, and `internal/recordings/quota.go` adds it up and applies the limit:
 | Audio of each recording | `audio_bytes`, the length of its Opus file |
 | Each text in a row of `recordings`, `profiles` or `recording_speakers` | its length in UTF-8 bytes, a NUL included |
 | Each integer in those rows | 8 bytes; `keep` takes 1 |
-| Managed files that no recording refers to and that are not deleted yet | their length, which the caller supplies |
+| Managed files that no recording refers to and that are not deleted yet | their length, from `SumPendingAudioBytes` |
 
 Every row counts once, and a text that several rows repeat, such as a profile
 id, counts in each. A negative size or a sum that overflows is an error, and
