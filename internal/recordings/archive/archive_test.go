@@ -3,8 +3,10 @@ package archive
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -26,6 +28,8 @@ const (
 	incomingID = "20261125T153002Z-9c0d1e2f"
 	strangerID = "20261125T153003Z-00112233"
 
+	aside = "-old"
+
 	privateDir  = 0o700
 	readOnlyDir = 0o500
 	sharedDir   = 0o755
@@ -36,7 +40,6 @@ const (
 var (
 	errRefused = errors.New("refused")
 	errDisk    = errors.New("the disk failed")
-	errLost    = errors.New("the answer was lost")
 
 	// The sizes differ, so a sum of bytes says whose they are.
 	audioOf = map[string][]byte{
@@ -59,6 +62,17 @@ func recording(id string) *database.InsertRecordingParams {
 		Validation: "unverified",
 		Revision:   "revision-1",
 	}
+}
+
+// otherBytes are as long as the audio of id and differ from it.
+func otherBytes(id string) []byte { return bytes.Repeat([]byte("x"), len(audioOf[id])) }
+
+// replaceByLink moves the file at path aside and puts a link to it there,
+// which has the file's content and, padded, its size.
+func replaceByLink(path string, size int64) error {
+	target := filepath.Base(path) + aside
+	padding := strings.Repeat("./", max(0, int(size)-len(target))/2)
+	return errors.Join(os.Rename(path, path+aside), os.Symlink(padding+target, path))
 }
 
 func audioPath(dir, id string) string { return filepath.Join(dir, "audio", id+".opus") }
@@ -84,7 +98,7 @@ func add(t *testing.T, a *Archive, ids ...string) {
 
 // evict is an admission that makes room by deleting victims.
 func evict(victims ...string) Admission {
-	return func(context.Context, *database.Queries) ([]string, error) { return victims, nil }
+	return func(Sizes) ([]string, error) { return victims, nil }
 }
 
 func addIncoming(ctx context.Context, a *Archive, admit Admission) error {
@@ -110,6 +124,8 @@ var strangers = map[string]string{
 	"audio/" + incomingID + ".opus.123.tmp":      "a draft of another program",
 	"audio/" + keptID + ".opus.bak":              "a copy",
 	"audio/20261125T153003Z-00112233.0a1b2c.tmp": "a draft without a reservation",
+	// A deletion must not take a draft for its own, whatever it holds.
+	stagedPath("", victimID): string(audioOf[victimID]),
 }
 
 func writeFiles(t *testing.T, dir string, files map[string]string) {
@@ -192,7 +208,8 @@ func requireHolds(t *testing.T, dir string, others map[string]string, ids ...str
 		assert.Len(t, rows, len(ids))
 		for _, id := range ids {
 			expected := *recording(id)
-			expected.AudioBytes = sizeOf(id)
+			digest := sha256.Sum256(audioOf[id])
+			expected.AudioBytes, expected.AudioSha256 = sizeOf(id), digest[:]
 			got, getErr := q.GetRecording(t.Context(), id)
 			require.NoError(t, getErr)
 			assert.Equal(t, database.Recording(expected), got)
@@ -211,8 +228,8 @@ func unreclaimed(t *testing.T, a *Archive) int64 {
 }
 
 // interrupted returns the directory of an archive whose process was killed
-// just before the first step of an addition that has this name.
-func interrupted(t *testing.T, step string) (dir string) {
+// just before the first step of a change that has this name.
+func interrupted(t *testing.T, change, step string) (dir string) {
 	t.Helper()
 	a, live := newArchive(t)
 	defer closeArchive(t, a)
@@ -222,9 +239,14 @@ func interrupted(t *testing.T, step string) (dir string) {
 		}
 		return nil
 	}
-	require.NoError(t, addIncoming(t.Context(), a, nil))
+	require.NoError(t, changes[change].run(t.Context(), a))
 	require.NotEmpty(t, dir)
 	return dir
+}
+
+// stagedPath is where the audio of id is written before it is published.
+func stagedPath(dir, id string) string {
+	return filepath.Join(dir, "audio", fmt.Sprintf("%s.%x.tmp", id, sha256.Sum256(audioOf[id])))
 }
 
 func TestCreate_FreshDirectory_KeepsRecordingsPrivate(t *testing.T) {
@@ -288,13 +310,12 @@ func alter(t *testing.T, dir, statement string, args ...any) {
 	require.NoError(t, errors.Join(err, raw.Close()))
 }
 
-// Each case starts with an interrupted addition, so a recovery that ran before
+// Each case starts with an interrupted adding, so a recovery that ran before
 // the checks would delete its draft.
 func TestOpen_UnsafeOrInconsistent_RefusedUnchanged(t *testing.T) {
-	replaceByLink := func(t *testing.T, path string) {
+	linked := func(t *testing.T, path string) {
 		t.Helper()
-		require.NoError(t, os.Rename(path, path+"-target"))
-		require.NoError(t, os.Symlink(path+"-target", path))
+		require.NoError(t, replaceByLink(path, 0))
 	}
 	tests := map[string]struct {
 		damage func(t *testing.T, dir string)
@@ -302,7 +323,7 @@ func TestOpen_UnsafeOrInconsistent_RefusedUnchanged(t *testing.T) {
 	}{
 		"no archive":        {func(t *testing.T, dir string) { require.NoError(t, os.RemoveAll(dir)) }, "no such file"},
 		"archive open":      {func(t *testing.T, dir string) { require.NoError(t, os.Chmod(dir, sharedDir)) }, "other users"},
-		"archive is a link": {replaceByLink, "not a directory"},
+		"archive is a link": {linked, "not a directory"},
 		"no database":       {func(t *testing.T, dir string) { require.NoError(t, os.Remove(filepath.Join(dir, "recordings.sqlite"))) }, "recordings.sqlite"},
 		"empty database": {func(t *testing.T, dir string) {
 			require.NoError(t, os.Truncate(filepath.Join(dir, "recordings.sqlite"), 0))
@@ -310,26 +331,38 @@ func TestOpen_UnsafeOrInconsistent_RefusedUnchanged(t *testing.T) {
 		"database open": {func(t *testing.T, dir string) {
 			require.NoError(t, os.Chmod(filepath.Join(dir, "recordings.sqlite"), sharedFile))
 		}, "other users"},
-		"no audio directory":  {func(t *testing.T, dir string) { require.NoError(t, os.RemoveAll(filepath.Join(dir, "audio"))) }, "audio"},
-		"audio open":          {func(t *testing.T, dir string) { require.NoError(t, os.Chmod(filepath.Join(dir, "audio"), sharedDir)) }, "other users"},
-		"audio is a link":     {func(t *testing.T, dir string) { replaceByLink(t, filepath.Join(dir, "audio")) }, "not a directory"},
-		"recording lost":      {func(t *testing.T, dir string) { require.NoError(t, os.Remove(audioPath(dir, keptID))) }, keptID},
-		"recording cut":       {func(t *testing.T, dir string) { require.NoError(t, os.Truncate(audioPath(dir, keptID), 7)) }, keptID},
-		"recording open":      {func(t *testing.T, dir string) { require.NoError(t, os.Chmod(audioPath(dir, keptID), sharedFile)) }, keptID},
-		"recording is a link": {func(t *testing.T, dir string) { replaceByLink(t, audioPath(dir, keptID)) }, keptID},
+		"no audio directory": {func(t *testing.T, dir string) { require.NoError(t, os.RemoveAll(filepath.Join(dir, "audio"))) }, "audio"},
+		"audio open":         {func(t *testing.T, dir string) { require.NoError(t, os.Chmod(filepath.Join(dir, "audio"), sharedDir)) }, "other users"},
+		"audio is a link":    {func(t *testing.T, dir string) { linked(t, filepath.Join(dir, "audio")) }, "not a directory"},
+		"recording lost":     {func(t *testing.T, dir string) { require.NoError(t, os.Remove(audioPath(dir, keptID))) }, keptID},
+		"recording altered": {func(t *testing.T, dir string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(audioPath(dir, keptID), otherBytes(keptID), privateFile))
+		}, keptID},
+		// The upgrade of a version 1 database leaves its recordings like this.
+		"recording without a digest": {func(t *testing.T, dir string) {
+			t.Helper()
+			alter(t, dir, "UPDATE recordings SET audio_sha256 = NULL WHERE id = ?", keptID)
+		}, "no digest"},
+		"recording cut":  {func(t *testing.T, dir string) { require.NoError(t, os.Truncate(audioPath(dir, keptID), 7)) }, keptID},
+		"recording open": {func(t *testing.T, dir string) { require.NoError(t, os.Chmod(audioPath(dir, keptID), sharedFile)) }, keptID},
+		"recording is a link": {func(t *testing.T, dir string) {
+			t.Helper()
+			require.NoError(t, replaceByLink(audioPath(dir, keptID), sizeOf(keptID)))
+		}, "not a regular file"},
 		"recording with another name": {func(t *testing.T, dir string) {
 			t.Helper()
 			require.NoError(t, os.Rename(audioPath(dir, keptID), audioPath(dir, "kept")))
 			alter(t, dir, "UPDATE recordings SET id = 'kept' WHERE id = ?", keptID)
 		}, ErrInvalidID.Error()},
 		"pending outside": {func(t *testing.T, dir string) {
-			alter(t, dir, "INSERT INTO pending_audio (id, audio_bytes) VALUES ('../outside', 1)")
+			alter(t, dir, "INSERT INTO pending_audio VALUES ('../outside', 'deletion', 1, zeroblob(32))")
 		}, "../outside"},
 		"recording pending": {func(t *testing.T, dir string) {
-			alter(t, dir, "INSERT INTO pending_audio (id, audio_bytes) SELECT id, audio_bytes FROM recordings WHERE id = ?", keptID)
+			alter(t, dir, "INSERT INTO pending_audio SELECT id, 'deletion', audio_bytes, audio_sha256 FROM recordings WHERE id = ?", keptID)
 		}, keptID},
 	}
-	drafted := interrupted(t, "link")
+	drafted := interrupted(t, adding, "link")
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			dir := snapshot(t, drafted)
@@ -363,9 +396,9 @@ func TestAdd_IDTaken_RefusedUnchanged(t *testing.T) {
 			t.Helper()
 			alter(t, dir, "UPDATE recordings SET id = ? WHERE id = ?", incomingID, victimID)
 		},
-		"by a pending deletion": func(t *testing.T, dir string) {
+		"by a pending deleting": func(t *testing.T, dir string) {
 			t.Helper()
-			alter(t, dir, "INSERT INTO pending_audio (id, audio_bytes) VALUES (?, 1)", incomingID)
+			alter(t, dir, "INSERT INTO pending_audio VALUES (?, 'deletion', 1, zeroblob(32))", incomingID)
 		},
 		"by an unknown file": func(t *testing.T, dir string) {
 			t.Helper()
@@ -391,6 +424,11 @@ func TestAdd_IDTaken_RefusedUnchanged(t *testing.T) {
 	}
 }
 
+const (
+	adding   = "add with eviction"
+	deleting = "delete"
+)
+
 // changes are the operations that change files, with the recordings the
 // archive holds afterwards.
 var changes = map[string]struct {
@@ -400,12 +438,12 @@ var changes = map[string]struct {
 	// behind, if any.
 	charged string
 }{
-	"add with eviction": {
+	adding: {
 		run:     func(ctx context.Context, a *Archive) error { return addIncoming(ctx, a, evict(victimID)) },
 		after:   []string{keptID, incomingID},
 		charged: incomingID,
 	},
-	"delete": {
+	deleting: {
 		run:   func(ctx context.Context, a *Archive) error { return a.Delete(ctx, victimID) },
 		after: []string{keptID},
 	},
@@ -493,6 +531,13 @@ func TestChange_InterruptedAtEveryStep_RecoversToOneSide(t *testing.T) {
 					want = change.after
 				}
 				t.Log(left.cause)
+				if hasPartialStage(t, left.dir) {
+					// Nothing proves whose it is, so it takes a person to remove it.
+					reopened := openArchive(t, left.dir)
+					assert.Equal(t, sizeOf(incomingID), unreclaimed(t, reopened))
+					closeArchive(t, reopened)
+					require.NoError(t, os.Remove(stagedPath(left.dir, incomingID)))
+				}
 				for range 2 {
 					closeArchive(t, openArchive(t, left.dir))
 					requireHolds(t, left.dir, strangers, want...)
@@ -501,6 +546,18 @@ func TestChange_InterruptedAtEveryStep_RecoversToOneSide(t *testing.T) {
 			assert.False(t, isLive(t, crash.images[len(crash.images)-1].dir, victimID))
 		})
 	}
+}
+
+// hasPartialStage reports whether dir holds the staged audio of the incoming
+// recording, but not all of it.
+func hasPartialStage(t *testing.T, dir string) bool {
+	t.Helper()
+	content, err := os.ReadFile(stagedPath(dir, incomingID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	require.NoError(t, err)
+	return !bytes.Equal(content, audioOf[incomingID])
 }
 
 // failFrom makes every step from the nth on fail, or the nth alone.
@@ -547,6 +604,12 @@ func TestChange_EveryStepFails_ReportsChargesAndRecovers(t *testing.T) {
 					assert.Equal(t, charge, unreclaimed(t, a), "step %d", n)
 
 					a.home.audio.before = nil
+					if hasPartialStage(t, dir) {
+						assert.False(t, once, "a failed write left its file although the unlink worked")
+						require.ErrorContains(t, a.Recover(t.Context()), "left alone")
+						assert.Equal(t, charge, unreclaimed(t, a))
+						require.NoError(t, os.Remove(stagedPath(dir, incomingID)))
+					}
 					require.NoError(t, a.Recover(t.Context()))
 					assert.Zero(t, unreclaimed(t, a))
 					closeArchive(t, a)
@@ -579,12 +642,16 @@ func TestDelete_UnlinkFails_ChargedOnceUntilRecovered(t *testing.T) {
 	// A quota reads the sizes in the admission: the new recording counts as a
 	// recording and not as a reservation too.
 	require.NoError(t, os.Chmod(audioDir, privateDir))
-	require.NoError(t, addIncoming(t.Context(), a, func(ctx context.Context, q *database.Queries) ([]string, error) {
-		pending, pendingErr := q.SumPendingAudioBytes(ctx)
-		assert.Equal(t, sizeOf(victimID), pending)
-		sizes, sizesErr := q.ListRecordingSizes(ctx)
-		assert.Len(t, sizes, 2)
-		return nil, errors.Join(pendingErr, sizesErr)
+	alter(t, dir, "INSERT INTO profiles (id, name) VALUES ('3f9a1c0b7d2e4a65', 'Anna')")
+	require.NoError(t, addIncoming(t.Context(), a, func(sizes Sizes) ([]string, error) {
+		audioBytes := map[string]int64{}
+		for _, rec := range sizes.Recordings {
+			audioBytes[rec.ID] = rec.AudioBytes
+		}
+		assert.Equal(t, map[string]int64{keptID: sizeOf(keptID), incomingID: sizeOf(incomingID)}, audioBytes)
+		assert.Equal(t, sizeOf(victimID), sizes.UnreclaimedBytes)
+		assert.EqualValues(t, 8+16+4, sizes.ProfileBytes)
+		return nil, nil
 	}))
 
 	require.NoError(t, a.Recover(t.Context()))
@@ -594,7 +661,7 @@ func TestDelete_UnlinkFails_ChargedOnceUntilRecovered(t *testing.T) {
 }
 
 func TestAdd_NotAdmitted_ChangesNothing(t *testing.T) {
-	refuse := func(context.Context, *database.Queries) ([]string, error) { return nil, errRefused }
+	refuse := func(Sizes) ([]string, error) { return nil, errRefused }
 	tests := map[string]struct {
 		admit Admission
 		spoil func(*database.InsertRecordingParams)
@@ -630,98 +697,108 @@ func TestAdd_CancelledDuringAdmission_CleansUp(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	err := addIncoming(ctx, a, func(context.Context, *database.Queries) ([]string, error) {
+	err := addIncoming(ctx, a, func(Sizes) ([]string, error) {
 		cancel()
 		return []string{victimID}, nil
 	})
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NotErrorIs(t, err, ErrCleanupPending)
+	assert.NotErrorIs(t, err, ErrUncertain)
+	assert.Zero(t, unreclaimed(t, a), "a cancelled request suspended the archive or left a charge")
 	closeArchive(t, a)
 	requireHolds(t, dir, nil, keptID, victimID)
 }
 
-// commitFault says what becomes of one transaction whose commit fails.
-type commitFault struct {
-	lands bool
-	// blind makes every later transaction fail too.
-	blind bool
+// breakCommit makes SQLite refuse the commit of every transaction in which
+// event happens. The statements of the transaction succeed, because SQLite
+// checks a deferred foreign key only at the commit.
+func breakCommit(t *testing.T, dir, event string) {
+	t.Helper()
+	alter(t, dir, "CREATE TABLE nobody (id TEXT PRIMARY KEY)")
+	alter(t, dir, "CREATE TABLE broken (id TEXT REFERENCES nobody (id) DEFERRABLE INITIALLY DEFERRED)")
+	alter(t, dir, "CREATE TRIGGER break_commit AFTER "+event+" BEGIN INSERT INTO broken VALUES ('x'); END")
 }
 
-// failCommit makes the nth transaction from now report a failed commit.
-func failCommit(a *Archive, n int, fault commitFault) {
-	call := 0
-	a.transact = func(ctx context.Context, fn func(*database.Queries) error) error {
-		call++
-		if call != n {
-			if call > n && fault.blind {
-				return errDisk
-			}
-			return a.db.WithTx(ctx, fn)
-		}
-		err := a.db.WithTx(ctx, func(q *database.Queries) error {
-			if fnErr := fn(q); fnErr != nil {
-				return fnErr
-			}
-			if !fault.lands {
-				return errLost
-			}
-			return nil
-		})
-		return errors.Join(err, errLost)
-	}
-}
+const commitRefused = "commit transaction: constraint failed: FOREIGN KEY constraint failed"
 
-func TestChange_CommitReportsFailure_FollowsTheDatabase(t *testing.T) {
-	steps := map[string]struct {
-		change string
-		// commit is the number of the transaction that fails.
-		commit int
-		// deciding says that this commit makes the change.
-		deciding bool
+func TestChange_CommitFails_SuspendsUntilRecovered(t *testing.T) {
+	tests := map[string]struct {
+		change, event string
+		// published says that the new audio has its live name by then.
+		published bool
 	}{
-		"reservation": {"add with eviction", 1, false},
-		"metadata":    {"add with eviction", 2, true},
-		"deletion":    {"delete", 1, true},
+		"reservation": {adding, "INSERT ON pending_audio", false},
+		"metadata":    {adding, "INSERT ON recordings", true},
+		"deletion":    {deleting, "DELETE ON recordings", false},
 	}
-	faults := map[string]commitFault{
-		"landed":              {lands: true},
-		"rolled back":         {},
-		"landed, unread":      {lands: true, blind: true},
-		"rolled back, unread": {blind: true},
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			a, dir := newArchive(t)
+			audio := filepath.Join(dir, "audio")
+			want := tree(t, audio)
+			if tt.published {
+				want[incomingID+".opus"] = string(audioOf[incomingID])
+			}
+			breakCommit(t, dir, tt.event)
+
+			err := changes[tt.change].run(t.Context(), a)
+
+			require.ErrorIs(t, err, ErrUncertain)
+			require.ErrorContains(t, err, commitRefused)
+			assert.NotErrorIs(t, err, ErrCleanupPending)
+			require.ErrorIs(t, a.Delete(t.Context(), keptID), ErrSuspended)
+			require.ErrorIs(t, addIncoming(t.Context(), a, nil), ErrSuspended)
+			_, err = a.UnreclaimedBytes(t.Context())
+			require.ErrorIs(t, err, ErrSuspended)
+			assert.Equal(t, want, tree(t, audio))
+
+			require.NoError(t, a.Recover(t.Context()))
+			assert.Zero(t, unreclaimed(t, a))
+			closeArchive(t, a)
+			requireHolds(t, dir, nil, keptID, victimID)
+		})
 	}
-	for stepName, step := range steps {
-		for faultName, fault := range faults {
-			t.Run(stepName+" "+faultName, func(t *testing.T) {
-				a, dir := newArchive(t)
-				failCommit(a, step.commit, fault)
-				change := changes[step.change]
+}
 
-				err := change.run(t.Context(), a)
+// The deletion itself is committed; only the row that the cleanup leaves
+// behind is in doubt.
+func TestDelete_CommitOfCleanupFails_StillCommitted(t *testing.T) {
+	a, dir := newArchive(t)
+	breakCommit(t, dir, "DELETE ON pending_audio")
 
-				done := fault.lands && (step.deciding || !fault.blind)
-				switch {
-				case fault.blind:
-					require.ErrorIs(t, err, ErrUncertain)
-					done = fault.lands && step.deciding
-				case done:
-					require.NoError(t, err)
-				default:
-					require.ErrorIs(t, err, errLost)
-					assert.NotErrorIs(t, err, ErrUncertain)
-				}
+	err := a.Delete(t.Context(), victimID)
 
-				a.transact = a.db.WithTx
-				require.NoError(t, a.Recover(t.Context()))
-				closeArchive(t, a)
-				want := []string{keptID, victimID}
-				if done {
-					want = change.after
-				}
-				requireHolds(t, dir, nil, want...)
-			})
-		}
-	}
+	require.ErrorIs(t, err, ErrCleanupPending)
+	require.ErrorContains(t, err, commitRefused)
+	assert.NotErrorIs(t, err, ErrUncertain)
+	require.ErrorIs(t, a.Delete(t.Context(), keptID), ErrSuspended)
+
+	alter(t, dir, "DROP TRIGGER break_commit")
+	require.NoError(t, a.Recover(t.Context()))
+	closeArchive(t, a)
+	requireHolds(t, dir, nil, keptID)
+}
+
+// What the database says after an interruption is durable only once a commit
+// has succeeded, so nothing may be deleted before.
+func TestRecovery_NoCommitPossible_DeletesNothing(t *testing.T) {
+	dir := interrupted(t, deleting, "unlink")
+	breakCommit(t, dir, "UPDATE ON recoveries")
+	before := tree(t, dir)
+
+	_, err := Open(t.Context(), dir, slog.New(slog.DiscardHandler))
+
+	require.ErrorContains(t, err, commitRefused)
+	assert.Equal(t, before, tree(t, dir))
+
+	alter(t, dir, "DROP TRIGGER break_commit")
+	a := openArchive(t, dir)
+	alter(t, dir, "CREATE TRIGGER break_commit AFTER UPDATE ON recoveries BEGIN INSERT INTO broken VALUES ('x'); END")
+	require.ErrorContains(t, a.Recover(t.Context()), commitRefused)
+	require.ErrorIs(t, a.Delete(t.Context(), keptID), ErrSuspended)
+	closeArchive(t, a)
+	requireHolds(t, dir, nil, keptID)
 }
 
 func TestDelete_Unknown_NotFound(t *testing.T) {
@@ -736,66 +813,82 @@ func TestDelete_Unknown_NotFound(t *testing.T) {
 // A file at the path of a pending row that is not the recorded audio belongs
 // to someone else, whatever the row says.
 func TestOpen_PendingPathHoldsAnotherFile_KeptAndCharged(t *testing.T) {
-	sameSize := bytes.Repeat([]byte("x"), len(audioOf[incomingID]))
-	deleted := func(t *testing.T) string {
-		t.Helper()
-		dir := interrupted(t, "create")
-		alter(t, dir, "DELETE FROM pending_audio")
-		alter(t, dir, "INSERT INTO pending_audio (id, audio_bytes) VALUES (?, ?)", incomingID, sizeOf(incomingID))
-		return dir
-	}
-	reserved := func(t *testing.T) string {
-		t.Helper()
-		return interrupted(t, "link")
+	writing := func(content []byte) func(string) error {
+		return func(path string) error { return os.WriteFile(path, content, privateFile) }
 	}
 	tests := map[string]struct {
-		start func(t *testing.T) string
-		put   func(path string) error
+		change, step, id string
+		path             func(dir, id string) string
+		put              func(path string) error
 	}{
-		"reserved, other bytes": {reserved, func(path string) error { return os.WriteFile(path, sameSize, privateFile) }},
-		"reserved, a directory": {reserved, func(path string) error { return os.Mkdir(path, privateDir) }},
-		"deleted, other size":   {deleted, func(path string) error { return os.WriteFile(path, []byte("other"), privateFile) }},
-		// A link's size is the length of its target.
-		"deleted, a link of its size": {deleted, func(path string) error { return os.Symlink(string(sameSize), path) }},
+		"reserved, a file":        {adding, "create", incomingID, audioPath, writing(otherBytes(incomingID))},
+		"reserved, a directory":   {adding, "create", incomingID, audioPath, func(path string) error { return os.Mkdir(path, privateDir) }},
+		"staging, a file":         {adding, "create", incomingID, stagedPath, writing(otherBytes(incomingID))},
+		"staging, an empty file":  {adding, "create", incomingID, stagedPath, writing(nil)},
+		"deleted, a file":         {deleting, "unlink", victimID, audioPath, writing(otherBytes(victimID))},
+		"deleted, a shorter file": {deleting, "unlink", victimID, audioPath, writing([]byte("other"))},
+		"deleted, a link": {deleting, "unlink", victimID, audioPath, func(path string) error {
+			return replaceByLink(path, sizeOf(victimID))
+		}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			dir := tt.start(t)
-			path := audioPath(dir, incomingID)
+			dir := interrupted(t, tt.change, tt.step)
+			path := tt.path(dir, tt.id)
 			require.NoError(t, tt.put(path))
-			before := tree(t, dir)["audio/"+incomingID+".opus"]
+			before := tree(t, filepath.Join(dir, "audio"))
 
 			for range 2 {
 				a := openArchive(t, dir)
-				assert.Equal(t, sizeOf(incomingID), unreclaimed(t, a))
-				assert.Equal(t, before, tree(t, dir)["audio/"+incomingID+".opus"])
+				assert.Equal(t, sizeOf(tt.id), unreclaimed(t, a))
 				closeArchive(t, a)
+				assert.Equal(t, before, tree(t, filepath.Join(dir, "audio")))
 			}
 
-			require.NoError(t, os.Remove(path))
+			require.NoError(t, errors.Join(os.Remove(path), os.RemoveAll(path+aside)))
 			closeArchive(t, openArchive(t, dir))
-			requireHolds(t, dir, nil, keptID, victimID)
+			want := []string{keptID, victimID}
+			if tt.change == deleting {
+				want = []string{keptID}
+			}
+			requireHolds(t, dir, nil, want...)
 		})
 	}
 }
 
-func TestAdd_FileAppearsAtItsPath_NeverReplaced(t *testing.T) {
-	a, dir := newArchive(t)
-	defer closeArchive(t, a)
-	a.home.audio.before = func(step string) error {
-		if step == "link" {
-			return os.WriteFile(audioPath(dir, incomingID), []byte("another file"), privateFile)
-		}
-		return nil
+func TestAdd_FileAppearsAtItsPath_KeptAndCharged(t *testing.T) {
+	tests := map[string]struct {
+		step string
+		path func(dir, id string) string
+		want string
+	}{
+		"staged name taken":    {"create", stagedPath, "file exists"},
+		"staged file replaced": {"link", stagedPath, "another file replaced it"},
+		"live name taken":      {"link", audioPath, "file exists"},
 	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			a, dir := newArchive(t)
+			before := tree(t, filepath.Join(dir, "audio"))
+			taken := tt.path(dir, incomingID)
+			before[filepath.Base(taken)] = "another file"
+			a.home.audio.before = func(step string) error {
+				if step != tt.step {
+					return nil
+				}
+				other := filepath.Join(t.TempDir(), "other")
+				return errors.Join(os.WriteFile(other, []byte("another file"), privateFile), os.Rename(other, taken))
+			}
 
-	err := addIncoming(t.Context(), a, evict(victimID))
+			err := addIncoming(t.Context(), a, evict(victimID))
 
-	require.ErrorIs(t, err, fs.ErrExist)
-	assert.NotErrorIs(t, err, ErrCleanupPending)
-	files := tree(t, dir)
-	assert.Equal(t, "another file", files["audio/"+incomingID+".opus"])
-	assert.Equal(t, string(audioOf[victimID]), files["audio/"+victimID+".opus"])
+			require.ErrorContains(t, err, tt.want)
+			assert.NotErrorIs(t, err, ErrCleanupPending)
+			assert.Equal(t, before, tree(t, filepath.Join(dir, "audio")))
+			assert.Equal(t, sizeOf(incomingID), unreclaimed(t, a))
+			closeArchive(t, a)
+		})
+	}
 }
 
 func TestOpen_DuringAdd_RefusedAndHarmless(t *testing.T) {
@@ -823,7 +916,7 @@ func TestRecover_DuringAdd_WaitsForIt(t *testing.T) {
 			if step == "link" {
 				go func() { recovered <- a.Recover(context.Background()) }()
 				synctest.Wait()
-				assert.Empty(t, recovered, "a recovery ran during an addition")
+				assert.Empty(t, recovered, "a recovery ran during an adding")
 			}
 			return nil
 		}

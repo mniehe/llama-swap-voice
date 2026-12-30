@@ -1,8 +1,8 @@
 -- name: InsertRecording :exec
 INSERT INTO recordings (
     id, at_seconds, at_nanos, duration_ms, source, transcript,
-    validation, correct_text, keep, revision, audio_bytes
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    validation, correct_text, keep, revision, audio_bytes, audio_sha256
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetRecording :one
 SELECT * FROM recordings WHERE id = ?;
@@ -25,6 +25,10 @@ WHERE id = sqlc.arg(id) AND revision = sqlc.arg(expected_revision);
 
 -- name: DeleteRecording :execrows
 DELETE FROM recordings WHERE id = ?;
+
+-- ListRecordingAudio returns what identifies the audio file of each recording.
+-- name: ListRecordingAudio :many
+SELECT id, audio_bytes, audio_sha256 FROM recordings ORDER BY id;
 
 -- ListRecordingSizes returns what each recording counts toward the dataset
 -- quota, oldest first. Its metadata is the bytes of each text, 8 for each

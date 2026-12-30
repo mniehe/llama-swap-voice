@@ -21,19 +21,21 @@ func (q *Queries) ClearPendingAudio(ctx context.Context, id string) (int64, erro
 	return result.RowsAffected()
 }
 
-const getPendingAudio = `-- name: GetPendingAudio :one
-SELECT id, audio_bytes, sha256 FROM pending_audio WHERE id = ?
+const countRecovery = `-- name: CountRecovery :execrows
+UPDATE recoveries SET runs = runs + 1
 `
 
-func (q *Queries) GetPendingAudio(ctx context.Context, id string) (PendingAudio, error) {
-	row := q.db.QueryRowContext(ctx, getPendingAudio, id)
-	var i PendingAudio
-	err := row.Scan(&i.ID, &i.AudioBytes, &i.Sha256)
-	return i, err
+// CountRecovery changes the one row of recoveries.
+func (q *Queries) CountRecovery(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, countRecovery)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listPendingAudio = `-- name: ListPendingAudio :many
-SELECT id, audio_bytes, sha256 FROM pending_audio ORDER BY id
+SELECT id, kind, audio_bytes, sha256 FROM pending_audio ORDER BY id
 `
 
 func (q *Queries) ListPendingAudio(ctx context.Context) ([]PendingAudio, error) {
@@ -45,7 +47,12 @@ func (q *Queries) ListPendingAudio(ctx context.Context) ([]PendingAudio, error) 
 	var items []PendingAudio
 	for rows.Next() {
 		var i PendingAudio
-		if err := rows.Scan(&i.ID, &i.AudioBytes, &i.Sha256); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.AudioBytes,
+			&i.Sha256,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -60,9 +67,11 @@ func (q *Queries) ListPendingAudio(ctx context.Context) ([]PendingAudio, error) 
 }
 
 const markAudioDeleted = `-- name: MarkAudioDeleted :one
-INSERT INTO pending_audio (id, audio_bytes)
-SELECT recordings.id, recordings.audio_bytes FROM recordings WHERE recordings.id = ?
-RETURNING id, audio_bytes, sha256
+INSERT INTO pending_audio (id, kind, audio_bytes, sha256)
+SELECT recordings.id, 'deletion', recordings.audio_bytes, recordings.audio_sha256
+FROM recordings
+WHERE recordings.id = ?
+RETURNING id, kind, audio_bytes, sha256
 `
 
 // MarkAudioDeleted records that the audio of a recording is to be deleted.
@@ -70,13 +79,18 @@ RETURNING id, audio_bytes, sha256
 func (q *Queries) MarkAudioDeleted(ctx context.Context, id string) (PendingAudio, error) {
 	row := q.db.QueryRowContext(ctx, markAudioDeleted, id)
 	var i PendingAudio
-	err := row.Scan(&i.ID, &i.AudioBytes, &i.Sha256)
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.AudioBytes,
+		&i.Sha256,
+	)
 	return i, err
 }
 
 const reserveAudio = `-- name: ReserveAudio :execrows
-INSERT INTO pending_audio (id, audio_bytes, sha256)
-SELECT ?1, ?2, ?3
+INSERT INTO pending_audio (id, kind, audio_bytes, sha256)
+SELECT ?1, 'creation', ?2, ?3
 WHERE NOT EXISTS (SELECT 1 FROM recordings WHERE recordings.id = ?1)
 ON CONFLICT DO NOTHING
 `

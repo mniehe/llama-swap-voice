@@ -4,8 +4,13 @@
 //
 // A row of pending_audio stands for every audio file that no recording refers
 // to. It is written before the file can be stranded and cleared after the
-// file is durably gone, so recovery deletes only what such a row names. The
-// database decides what is live; the files never do.
+// file is durably gone. Recovery deletes only what such a row names, and only
+// a file whose content has the row's size and digest.
+//
+// The archive relies on being the only writer of its directory. A lock keeps
+// a second archive out, and the permissions keep other users out. Nothing
+// stops another program of the same user from replacing a file between the
+// check of its content and its deletion.
 package archive
 
 import (
@@ -21,6 +26,12 @@ import (
 	"github.com/mniehe/llama-swap-voice/internal/recordings/recordingid"
 )
 
+// The kinds of a pending row.
+const (
+	creation = "creation"
+	deletion = "deletion"
+)
+
 // The outcome of a change is in its error. A nil error and ErrCleanupPending
 // mean that the change is committed, ErrUncertain that it may be, and any
 // other error that it is not.
@@ -33,32 +44,43 @@ var (
 	// recordings behind. Recover and the next Open retry the cleanup, and
 	// UnreclaimedBytes counts the audio until then.
 	ErrCleanupPending = errors.New("the change is committed, but deleted audio remains")
-	// ErrUncertain marks a change whose commit failed in a way that hides its
-	// outcome. Every file stays, and Recover or the next Open settles it.
+	// ErrUncertain marks a change whose commit failed, which hides whether it
+	// took effect. Every file stays, and the archive is suspended.
 	ErrUncertain = errors.New("it is unknown whether the change is committed")
+	// ErrSuspended refuses an operation after a failed commit, until Recover
+	// or a new Open has settled what the database holds.
+	ErrSuspended = errors.New("the archive is suspended until it is recovered")
 )
 
-// Admission decides on a recording that q's transaction has just inserted. It
-// returns the ids of the recordings to delete for it, or an error, which
-// undoes the whole addition. It may read and edit metadata through q, but
-// must leave every deletion of a recording to the archive, and must not call
-// the archive.
-type Admission func(ctx context.Context, q *database.Queries) (victims []string, err error)
+// Sizes is what counts toward a quota at one moment. It holds the recording
+// that asks for admission as a recording, and not as unreclaimed audio too.
+type Sizes struct {
+	// Recordings are oldest first.
+	Recordings       []database.ListRecordingSizesRow
+	ProfileBytes     int64
+	UnreclaimedBytes int64
+}
 
-// Archive is an open archive. It is its directory's only writer, and it runs
-// one operation at a time, so that a recovery never meets a change half done.
+// Admission decides whether a new recording may stay. It returns the ids of
+// the recordings to delete for it, or an error, which undoes the addition. It
+// runs inside the addition's transaction and must not call the archive.
+type Admission func(Sizes) (victims []string, err error)
+
+// Archive is an open archive. It runs one operation at a time, so that a
+// recovery never meets a change half done.
 type Archive struct {
 	home *home
 	db   *database.DB
 	// turn holds one element while an operation runs.
 	turn chan struct{}
-	// transact is db.WithTx, and a field so that a test can fail a commit.
-	transact func(context.Context, func(*database.Queries) error) error
+	// suspended is set when a commit failed. What the database then says may
+	// not survive a power loss, so no file is deleted on the strength of it.
+	suspended bool
 }
 
 // Create starts an archive in dir, which must be empty or missing; its parent
-// must exist. An interrupted Create leaves a directory that holds no
-// recording and that neither Create nor Open accepts.
+// must exist. An interrupted Create leaves a directory that neither Create nor
+// Open accepts.
 func Create(ctx context.Context, dir string) (*Archive, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("create archive: %w", err)
@@ -78,8 +100,9 @@ func Create(ctx context.Context, dir string) (*Archive, error) {
 
 // Open opens the archive in dir and finishes what an interruption left. It
 // refuses a directory that lacks its database, that others can access or
-// whose files do not match its recordings, and then deletes nothing. Cleanup
-// that fails is logged and stays pending.
+// whose files are not the audio of its recordings, and then deletes nothing.
+// It reads every audio file for that. Cleanup that fails is logged and stays
+// pending.
 func Open(ctx context.Context, dir string, log *slog.Logger) (*Archive, error) {
 	h, err := openHome(dir)
 	if err != nil {
@@ -92,7 +115,7 @@ func Open(ctx context.Context, dir string, log *slog.Logger) (*Archive, error) {
 	}
 
 	a := archiveIn(h, db)
-	pending, err := a.inspect(ctx)
+	pending, err := a.settle(ctx)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("open archive: %w", err), a.Close(context.WithoutCancel(ctx)))
 	}
@@ -103,7 +126,7 @@ func Open(ctx context.Context, dir string, log *slog.Logger) (*Archive, error) {
 }
 
 func archiveIn(h *home, db *database.DB) *Archive {
-	return &Archive{home: h, db: db, turn: make(chan struct{}, 1), transact: db.WithTx}
+	return &Archive{home: h, db: db, turn: make(chan struct{}, 1)}
 }
 
 // begin waits for the archive's turn, which end gives back.
@@ -114,6 +137,18 @@ func (a *Archive) begin(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("wait for the archive: %w", ctx.Err())
 	}
+}
+
+// beginUnsuspended is begin for an operation that relies on the database.
+func (a *Archive) beginUnsuspended(ctx context.Context) error {
+	if err := a.begin(ctx); err != nil {
+		return err
+	}
+	if a.suspended {
+		a.end()
+		return ErrSuspended
+	}
+	return nil
 }
 
 func (a *Archive) end() { <-a.turn }
@@ -129,23 +164,23 @@ func (a *Archive) Close(ctx context.Context) error {
 	return errors.Join(a.db.Close(ctx), a.home.close())
 }
 
-// Add stores opus as the audio of rec, whose AudioBytes it sets itself. The
-// audio is durable under its final name before the recording exists. admit
-// may be nil.
+// Add stores opus as the audio of rec, whose AudioBytes and AudioSha256 it
+// sets itself. The audio is durable under its final name before the recording
+// exists. admit may be nil.
 func (a *Archive) Add(ctx context.Context, rec *database.InsertRecordingParams, opus []byte, admit Admission) error {
 	if !recordingid.Valid(rec.ID) {
 		return fmt.Errorf("add recording %q: %w", rec.ID, ErrInvalidID)
 	}
 
-	if err := a.begin(ctx); err != nil {
+	if err := a.beginUnsuspended(ctx); err != nil {
 		return err
 	}
 	defer a.end()
 
-	live := *rec
-	live.AudioBytes = int64(len(opus))
 	digest := sha256.Sum256(opus)
-	reserved := database.PendingAudio{ID: live.ID, AudioBytes: live.AudioBytes, Sha256: digest[:]}
+	live := *rec
+	live.AudioBytes, live.AudioSha256 = int64(len(opus)), digest[:]
+	reserved := database.PendingAudio{ID: live.ID, Kind: creation, AudioBytes: live.AudioBytes, Sha256: live.AudioSha256}
 
 	if err := a.reserve(ctx, &reserved); err != nil {
 		return fmt.Errorf("add recording %s: %w", live.ID, err)
@@ -173,13 +208,13 @@ func (a *Archive) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("delete recording %q: %w", id, ErrInvalidID)
 	}
 
-	if err := a.begin(ctx); err != nil {
+	if err := a.beginUnsuspended(ctx); err != nil {
 		return err
 	}
 	defer a.end()
 
 	var deleted database.PendingAudio
-	err := a.commit(ctx, id, rowPending, func(q *database.Queries) (deleteErr error) {
+	err := a.change(ctx, func(ctx context.Context, q *database.Queries) (deleteErr error) {
 		deleted, deleteErr = deleteRow(ctx, q, id)
 		return deleteErr
 	})
@@ -189,15 +224,17 @@ func (a *Archive) Delete(ctx context.Context, id string) error {
 	return a.reclaimDeleted(ctx, []database.PendingAudio{deleted})
 }
 
-// Recover retries the cleanup that is pending, after the checks that Open
-// makes of the recordings.
+// Recover retries the cleanup that is pending and ends a suspension. It opens
+// the database afresh and makes the checks that Open makes of the recordings.
+// When one of them fails, the archive is suspended.
 func (a *Archive) Recover(ctx context.Context) error {
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
 	defer a.end()
 
-	pending, err := a.inspect(ctx)
+	a.suspended = true
+	pending, err := a.reopen(ctx)
 	if err == nil {
 		err = a.reclaim(ctx, pending)
 	}
@@ -207,16 +244,60 @@ func (a *Archive) Recover(ctx context.Context) error {
 	return nil
 }
 
-// UnreclaimedBytes returns the size of the audio that no recording refers to
-// and that is not deleted yet. An admission reads the same sum from
-// SumPendingAudioBytes, in its own transaction.
+// reopen replaces the database connection, so that SQLite undoes an unfinished
+// commit from its journal, and settles what the database then holds.
+func (a *Archive) reopen(ctx context.Context) ([]database.PendingAudio, error) {
+	if err := a.db.Close(ctx); err != nil {
+		return nil, err
+	}
+	db, err := database.OpenExisting(ctx, a.home.databasePath())
+	if err != nil {
+		return nil, err
+	}
+	a.db = db
+	return a.settle(ctx)
+}
+
+// settle checks the archive and returns the pending rows, on which files may
+// be deleted from then on.
+//
+// SQLite commits by deleting its journal and then syncing the directory. When
+// that sync failed, or the process died before it, the change is visible and
+// a power loss can still undo it. A commit of its own closes that gap: it
+// succeeds only when the directory is synced.
+func (a *Archive) settle(ctx context.Context) ([]database.PendingAudio, error) {
+	pending, err := a.inspect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) == 0 && !a.suspended {
+		return nil, nil
+	}
+
+	err = a.change(ctx, func(ctx context.Context, q *database.Queries) error {
+		changed, countErr := q.CountRecovery(ctx)
+		if countErr == nil && changed != 1 {
+			return fmt.Errorf("the database holds %d rows to count recoveries and needs exactly one", changed)
+		}
+		return countErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("commit before the cleanup: %w", err)
+	}
+	a.suspended = false
+	return pending, nil
+}
+
+// UnreclaimedBytes returns the full size of the audio that a pending row
+// stands for. A row counts once, from its reservation until its files are
+// durably gone, even when only part of the audio or none of it is on the disk.
 func (a *Archive) UnreclaimedBytes(ctx context.Context) (size int64, err error) {
-	if turnErr := a.begin(ctx); turnErr != nil {
+	if turnErr := a.beginUnsuspended(ctx); turnErr != nil {
 		return 0, turnErr
 	}
 	defer a.end()
 
-	err = a.transact(ctx, func(q *database.Queries) (sumErr error) {
+	err = a.db.WithTx(ctx, func(q *database.Queries) (sumErr error) {
 		size, sumErr = q.SumPendingAudioBytes(ctx)
 		return sumErr
 	})
@@ -228,8 +309,8 @@ func (a *Archive) reserve(ctx context.Context, p *database.PendingAudio) error {
 		return err
 	}
 
-	return a.commit(ctx, p.ID, rowPending, func(q *database.Queries) error {
-		added, err := q.ReserveAudio(ctx, database.ReserveAudioParams(*p))
+	return a.change(ctx, func(ctx context.Context, q *database.Queries) error {
+		added, err := q.ReserveAudio(ctx, database.ReserveAudioParams{ID: p.ID, AudioBytes: p.AudioBytes, Sha256: p.Sha256})
 		if err == nil && added == 0 {
 			return ErrIDTaken
 		}
@@ -240,7 +321,7 @@ func (a *Archive) reserve(ctx context.Context, p *database.PendingAudio) error {
 // makeLive turns a reservation whose audio is published into the recording
 // rec, and returns the audio of the recordings that admit deleted for it.
 func (a *Archive) makeLive(ctx context.Context, rec *database.InsertRecordingParams, admit Admission) (deleted []database.PendingAudio, err error) {
-	err = a.commit(ctx, rec.ID, rowCleared, func(q *database.Queries) error {
+	err = a.change(ctx, func(ctx context.Context, q *database.Queries) error {
 		if _, clearErr := q.ClearPendingAudio(ctx, rec.ID); clearErr != nil {
 			return clearErr
 		}
@@ -251,7 +332,11 @@ func (a *Archive) makeLive(ctx context.Context, rec *database.InsertRecordingPar
 			return nil
 		}
 
-		victims, admitErr := admit(ctx, q)
+		sizes, sizesErr := sizesIn(ctx, q)
+		if sizesErr != nil {
+			return sizesErr
+		}
+		victims, admitErr := admit(sizes)
 		if admitErr != nil {
 			return admitErr
 		}
@@ -261,13 +346,24 @@ func (a *Archive) makeLive(ctx context.Context, rec *database.InsertRecordingPar
 		for _, id := range victims {
 			row, deleteErr := deleteRow(ctx, q, id)
 			if deleteErr != nil {
-				return fmt.Errorf("make room by deleting %s: %w", id, deleteErr)
+				return fmt.Errorf("make room by deleting %q: %w", id, deleteErr)
 			}
 			deleted = append(deleted, row)
 		}
 		return nil
 	})
 	return deleted, err
+}
+
+func sizesIn(ctx context.Context, q *database.Queries) (sizes Sizes, err error) {
+	if sizes.Recordings, err = q.ListRecordingSizes(ctx); err != nil {
+		return sizes, err
+	}
+	if sizes.ProfileBytes, err = q.SumProfileBytes(ctx); err != nil {
+		return sizes, err
+	}
+	sizes.UnreclaimedBytes, err = q.SumPendingAudioBytes(ctx)
+	return sizes, err
 }
 
 // deleteRow replaces the recording id by a pending row for its audio.
@@ -284,65 +380,38 @@ func deleteRow(ctx context.Context, q *database.Queries, id string) (database.Pe
 	return row, err
 }
 
-// rowState says what a transaction does to the pending row of an id, which
-// tells afterwards whether the transaction was committed.
-type rowState int
-
-const (
-	rowCleared rowState = iota
-	rowPending
-)
-
-// commit runs fn in one transaction, which leaves the pending row of id in
-// the state want. A commit that reports an error may have landed all the
-// same, so commit then asks the database. A nil error means that the
-// transaction is committed and durable.
-func (a *Archive) commit(ctx context.Context, id string, want rowState, fn func(*database.Queries) error) error {
-	finished := false
-	err := a.transact(ctx, func(q *database.Queries) error {
-		if fnErr := fn(q); fnErr != nil {
+// change runs fn in one transaction. An error of the commit itself does not
+// say whether the transaction took effect, so change then suspends the
+// archive and returns ErrUncertain. After any other error nothing changed.
+//
+// The end of ctx stops the transaction before its commit and never during
+// it, or a cancelled request could suspend the archive.
+func (a *Archive) change(ctx context.Context, fn func(context.Context, *database.Queries) error) error {
+	committing := false
+	err := a.db.WithTx(context.WithoutCancel(ctx), func(q *database.Queries) error {
+		if fnErr := fn(context.WithoutCancel(ctx), q); fnErr != nil {
 			return fnErr
 		}
-		finished = true
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		committing = true
 		return nil
 	})
-	if err == nil || !finished {
-		return err
+	if err != nil && committing {
+		a.suspended = true
+		return fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
-
-	state, readErr := a.stateOf(context.WithoutCancel(ctx), id)
-	if readErr == nil && state != want {
-		return err
-	}
-	if readErr == nil {
-		// The error may come from the sync that makes the commit survive a
-		// power loss, and the caller deletes files on the strength of it.
-		readErr = a.home.dir.Sync()
-	}
-	if readErr != nil {
-		return fmt.Errorf("%w: %w", ErrUncertain, errors.Join(err, readErr))
-	}
-	return nil
-}
-
-func (a *Archive) stateOf(ctx context.Context, id string) (rowState, error) {
-	err := a.transact(ctx, func(q *database.Queries) error {
-		_, getErr := q.GetPendingAudio(ctx, id)
-		return getErr
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return rowCleared, nil
-	}
-	return rowPending, err
+	return err
 }
 
 // inspect returns the pending rows once it has checked that every recording
-// has its audio, and that no row names a file outside the archive or one that
-// is live.
+// has its audio, byte for byte, and that no row names a file outside the
+// archive or one that is live.
 func (a *Archive) inspect(ctx context.Context) (pending []database.PendingAudio, err error) {
-	var live []database.ListRecordingsRow
-	err = a.transact(ctx, func(q *database.Queries) (listErr error) {
-		if live, listErr = q.ListRecordings(ctx); listErr != nil {
+	var live []database.ListRecordingAudioRow
+	err = a.db.WithTx(ctx, func(q *database.Queries) (listErr error) {
+		if live, listErr = q.ListRecordingAudio(ctx); listErr != nil {
 			return listErr
 		}
 		pending, listErr = q.ListPendingAudio(ctx)
@@ -354,14 +423,16 @@ func (a *Archive) inspect(ctx context.Context) (pending []database.PendingAudio,
 
 	isLive := make(map[string]bool, len(live))
 	for i := range live {
-		id := live[i].ID
-		if !recordingid.Valid(id) {
-			return nil, fmt.Errorf("recording %q: %w", id, ErrInvalidID)
-		}
-		if err := a.home.audio.checkLive(id, live[i].AudioBytes); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		isLive[id] = true
+		if !recordingid.Valid(live[i].ID) {
+			return nil, fmt.Errorf("recording %q: %w", live[i].ID, ErrInvalidID)
+		}
+		if err := a.home.audio.checkLive(&live[i]); err != nil {
+			return nil, fmt.Errorf("recording %s: %w", live[i].ID, err)
+		}
+		isLive[live[i].ID] = true
 	}
 	for i := range pending {
 		id := pending[i].ID
@@ -406,8 +477,7 @@ func (a *Archive) reclaim(ctx context.Context, pending []database.PendingAudio) 
 		return errors.Join(append(errs, err)...)
 	}
 
-	ctx = context.WithoutCancel(ctx)
-	clearErr := a.transact(ctx, func(q *database.Queries) error {
+	clearErr := a.change(context.WithoutCancel(ctx), func(ctx context.Context, q *database.Queries) error {
 		for _, id := range gone {
 			if _, err := q.ClearPendingAudio(ctx, id); err != nil {
 				return err
@@ -415,5 +485,10 @@ func (a *Archive) reclaim(ctx context.Context, pending []database.PendingAudio) 
 		}
 		return nil
 	})
-	return errors.Join(append(errs, clearErr)...)
+	if clearErr != nil {
+		// Not wrapped: ErrUncertain would say that the caller's change is in
+		// doubt, and only this cleanup is.
+		errs = append(errs, fmt.Errorf("clear the pending rows: %v", clearErr))
+	}
+	return errors.Join(errs...)
 }

@@ -244,7 +244,10 @@ func TestOpen_VersionOneDatabase_UpgradedWithItsData(t *testing.T) {
 	reviewed := newRecording(recordingID, finished)
 	reviewed.Validation, reviewed.CorrectText, reviewed.Keep = corrected, "Turn on the lights.", true
 	old := openVersionOne(t, path)
-	insertRecordings(t, old, reviewed)
+	_, err := old.sql.ExecContext(t.Context(), "INSERT INTO recordings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		reviewed.ID, reviewed.AtSeconds, reviewed.AtNanos, reviewed.DurationMs, reviewed.Source, reviewed.Transcript,
+		reviewed.Validation, reviewed.CorrectText, reviewed.Keep, reviewed.Revision, reviewed.AudioBytes)
+	require.NoError(t, err)
 	inTx(t, old, func(ctx context.Context, q *Queries) error {
 		require.NoError(t, q.InsertProfile(ctx, InsertProfileParams{ID: anna, Name: "Anna"}))
 		return q.InsertSpeaker(ctx, InsertSpeakerParams{RecordingID: recordingID, ProfileID: anna})

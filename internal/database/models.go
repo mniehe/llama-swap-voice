@@ -6,6 +6,7 @@ package database
 
 type PendingAudio struct {
 	ID         string
+	Kind       string
 	AudioBytes int64
 	Sha256     []byte
 }
@@ -28,10 +29,15 @@ type Recording struct {
 	Keep        bool
 	Revision    string
 	AudioBytes  int64
+	AudioSha256 []byte
 }
 
 type RecordingSpeaker struct {
 	RecordingID string
 	Position    int64
 	ProfileID   string
+}
+
+type Recovery struct {
+	Runs int64
 }

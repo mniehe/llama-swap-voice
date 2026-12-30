@@ -217,8 +217,7 @@ func (d *audioDir) step(name string) error {
 
 func liveName(id string) string { return id + audioSuffix }
 
-// stagedName holds the digest of the audio, so that no other file has the
-// name and a half-written one can be told from a stranger's.
+// stagedName is where p's audio is written before it has its live name.
 func stagedName(p *database.PendingAudio) string {
 	return p.ID + "." + hex.EncodeToString(p.Sha256) + stagedSuffix
 }
@@ -239,34 +238,29 @@ func (d *audioDir) requireFree(p *database.PendingAudio) error {
 
 // publish writes the reserved audio and gives it its live name once it is
 // whole. A link never replaces a file, which a rename would.
+//
+// The staged file goes whether or not publishing succeeds. While publish holds
+// it open, the file is known to be the archive's however little of it is
+// written; after a crash only a whole one can be told from a stranger's.
 func (d *audioDir) publish(p *database.PendingAudio, opus []byte) error {
 	staged := stagedName(p)
-	if err := d.stage(staged, opus); err != nil {
-		return err
-	}
-
-	if err := d.step("link"); err != nil {
-		return err
-	}
-	if err := d.root.Link(staged, liveName(p.ID)); err != nil {
-		return err
-	}
-
-	if err := d.unlink(staged); err != nil {
-		return err
-	}
-	return d.sync()
-}
-
-func (d *audioDir) stage(name string, opus []byte) error {
 	if err := d.step("create"); err != nil {
 		return err
 	}
-	file, err := d.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+	file, err := d.root.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
 	if err != nil {
 		return err
 	}
-	return errors.Join(d.fill(file, opus), file.Close())
+
+	err = d.fill(file, opus)
+	if err == nil {
+		err = d.link(staged, file, liveName(p.ID))
+	}
+	err = errors.Join(err, d.unlinkOwn(staged, file), file.Close())
+	if err != nil {
+		return err
+	}
+	return d.sync()
 }
 
 func (d *audioDir) fill(file *os.File, opus []byte) error {
@@ -280,6 +274,39 @@ func (d *audioDir) fill(file *os.File, opus []byte) error {
 		return err
 	}
 	return file.Sync()
+}
+
+func (d *audioDir) link(staged string, file *os.File, live string) error {
+	if err := d.step("link"); err != nil {
+		return err
+	}
+	if err := d.requireOwn(staged, file); err != nil {
+		return err
+	}
+	return d.root.Link(staged, live)
+}
+
+func (d *audioDir) unlinkOwn(name string, file *os.File) error {
+	if err := d.requireOwn(name, file); err != nil {
+		return err
+	}
+	return d.unlink(name)
+}
+
+// requireOwn checks that name still is the open file.
+func (d *audioDir) requireOwn(name string, file *os.File) error {
+	own, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	found, err := d.root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(own, found) {
+		return fmt.Errorf("%s is left alone: another file replaced it", name)
+	}
+	return nil
 }
 
 func (d *audioDir) unlink(name string) error {
@@ -296,34 +323,34 @@ func (d *audioDir) sync() error {
 	return d.dir.Sync()
 }
 
-// checkLive checks that a recording has its audio.
-func (d *audioDir) checkLive(id string, size int64) error {
-	name := liveName(id)
+// checkLive checks that a recording has its own audio, and in private.
+func (d *audioDir) checkLive(rec *database.ListRecordingAudioRow) error {
+	if len(rec.AudioSha256) == 0 {
+		return errors.New("no digest identifies its audio, because an older release stored it")
+	}
+
+	name := liveName(rec.ID)
 	info, err := d.root.Lstat(name)
 	if err != nil {
-		return fmt.Errorf("find the audio of a recording: %w", err)
+		return err
 	}
 	if err := requirePrivateFile(name, info); err != nil {
 		return err
 	}
-	if info.Size() != size {
-		return fmt.Errorf("%s holds %d bytes and its recording %d", name, info.Size(), size)
-	}
-	return nil
+	return d.verify(name, info, rec.AudioBytes, rec.AudioSha256)
 }
 
 // remove deletes the files that p stands for. It succeeds when they are gone
-// already, and leaves a file that it cannot prove to be p's.
+// already, and leaves a file whose content is not p's audio.
 func (d *audioDir) remove(p *database.PendingAudio) error {
-	if p.Sha256 != nil {
-		if err := d.removeProven(stagedName(p), func(fs.FileInfo) error { return nil }); err != nil {
-			return err
-		}
+	err := d.removeVerified(liveName(p.ID), p)
+	if p.Kind == creation {
+		err = errors.Join(err, d.removeVerified(stagedName(p), p))
 	}
-	return d.removeProven(liveName(p.ID), func(info fs.FileInfo) error { return d.proveLive(p, info) })
+	return err
 }
 
-func (d *audioDir) removeProven(name string, prove func(fs.FileInfo) error) error {
+func (d *audioDir) removeVerified(name string, p *database.PendingAudio) error {
 	info, err := d.root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -331,36 +358,33 @@ func (d *audioDir) removeProven(name string, prove func(fs.FileInfo) error) erro
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is left alone: it is not a regular file", name)
-	}
-	if err := prove(info); err != nil {
+	if err := d.verify(name, info, p.AudioBytes, p.Sha256); err != nil {
 		return fmt.Errorf("%s is left alone: %w", name, err)
 	}
 	return d.unlink(name)
 }
 
-// proveLive checks that the file under p's live name is p's. The audio of a
-// deleted recording was live there, so its size is enough. A reservation does
-// not say whether its audio was ever published, so the content must match.
-func (d *audioDir) proveLive(p *database.PendingAudio, info fs.FileInfo) error {
-	if info.Size() != p.AudioBytes {
-		return fmt.Errorf("it holds %d bytes and not the expected %d", info.Size(), p.AudioBytes)
+// verify checks that name, which info describes, is a file with exactly the
+// audio that size and digest identify. The size bounds what is read.
+func (d *audioDir) verify(name string, info fs.FileInfo, size int64, digest []byte) error {
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", name)
 	}
-	if p.Sha256 == nil {
-		return nil
+	if info.Size() != size {
+		return fmt.Errorf("%s holds %d bytes and not %d", name, info.Size(), size)
 	}
 
-	file, err := d.root.Open(liveName(p.ID))
+	file, err := d.root.Open(name)
 	if err != nil {
 		return err
 	}
-	digest := sha256.New()
-	if _, err := io.Copy(digest, file); err != nil {
-		return errors.Join(err, file.Close())
+	found := sha256.New()
+	_, copyErr := io.Copy(found, file)
+	if err := errors.Join(copyErr, file.Close()); err != nil {
+		return err
 	}
-	if !bytes.Equal(digest.Sum(nil), p.Sha256) {
-		return errors.Join(errors.New("its content is not the reserved audio"), file.Close())
+	if !bytes.Equal(found.Sum(nil), digest) {
+		return fmt.Errorf("%s holds other content than was stored", name)
 	}
-	return file.Close()
+	return nil
 }
