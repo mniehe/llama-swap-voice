@@ -25,3 +25,9 @@ FROM recording_speakers
 JOIN profiles ON profiles.id = recording_speakers.profile_id
 WHERE recording_speakers.recording_id = ?
 ORDER BY recording_speakers.position;
+
+-- SumProfileBytes returns what the profiles count toward the dataset quota,
+-- by the rule of ListRecordingSizes.
+-- name: SumProfileBytes :one
+SELECT CAST(coalesce(sum(8 + octet_length(id) + octet_length(name)), 0) AS INTEGER) AS profile_bytes
+FROM profiles;

@@ -484,6 +484,40 @@ table or an index that the current migrations define is missing or has
 different SQL. It does not detect any other edit, such as a changed data
 statement.
 
+#### Dataset quota
+
+The quota limits the data that the store holds to 1 GiB. It is a limit on the
+data and not on the disk. `ListRecordingSizes` and `SumProfileBytes` measure
+the data, and `internal/recordings/quota.go` adds it up and applies the limit:
+
+| Counted | Size |
+|---|---|
+| Audio of each recording | `audio_bytes`, the length of its Opus file |
+| Each text in a row of `recordings`, `profiles` or `recording_speakers` | its length in UTF-8 bytes, a NUL included |
+| Each integer in those rows | 8 bytes; `keep` takes 1 |
+| Managed files that no recording refers to and that are not deleted yet | their length, which the caller supplies |
+
+Every row counts once, and a text that several rows repeat, such as a profile
+id, counts in each. A negative size or a sum that overflows is an error, and
+the change is refused.
+
+Each check runs in the transaction that makes the change, and the caller rolls
+that transaction back when the check returns an error:
+
+- **A new recording** is inserted first. When the data then passes the limit,
+  the plan names the fewest temporary recordings to delete, oldest first by
+  seconds, nanoseconds and id. It never names the new recording or a kept one.
+  When deleting every temporary recording would not make enough room, the
+  check returns `ErrFull` and names none. The plan itself deletes nothing.
+- **An edit** that makes the data larger and past the limit returns `ErrFull`,
+  and no recording is deleted for it. An edit that does not make the data
+  larger always passes, and so does setting or clearing `keep`.
+
+Leave free disk space beyond the 1 GiB. The quota does not count SQLite's own
+overhead, its indexes, the free pages it keeps for reuse, or temporary space:
+the rollback journal, which can grow as large as the pages a transaction
+changes, and files that are still being written.
+
 ### Voice preview
 
 Run the local Review and Library pages with synthetic recordings:

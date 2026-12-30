@@ -82,6 +82,62 @@ func (q *Queries) InsertRecording(ctx context.Context, arg InsertRecordingParams
 	return err
 }
 
+const listRecordingSizes = `-- name: ListRecordingSizes :many
+SELECT id, keep, audio_bytes,
+    CAST(
+        octet_length(id) + 8 + 8 + 8 + octet_length(source) + octet_length(transcript)
+        + octet_length(validation) + octet_length(correct_text) + 1 + octet_length(revision) + 8
+        + (
+            SELECT coalesce(sum(octet_length(recording_id) + 8 + octet_length(profile_id)), 0)
+            FROM recording_speakers
+            WHERE recording_id = recordings.id
+        ) AS INTEGER
+    ) AS metadata_bytes
+FROM recordings
+ORDER BY at_seconds, at_nanos, id
+`
+
+type ListRecordingSizesRow struct {
+	ID            string
+	Keep          bool
+	AudioBytes    int64
+	MetadataBytes int64
+}
+
+// ListRecordingSizes returns what each recording counts toward the dataset
+// quota, oldest first. Its metadata is the bytes of each text, 8 for each
+// integer and one for keep, and includes its speaker assignments, which a
+// deletion of the recording takes along. octet_length counts bytes past a
+// NUL, where length stops. The audio stands apart, because SQLite turns an
+// integer addition that overflows into a float.
+func (q *Queries) ListRecordingSizes(ctx context.Context) ([]ListRecordingSizesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRecordingSizes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecordingSizesRow
+	for rows.Next() {
+		var i ListRecordingSizesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Keep,
+			&i.AudioBytes,
+			&i.MetadataBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecordings = `-- name: ListRecordings :many
 SELECT id, at_seconds, at_nanos, duration_ms, source, keep, audio_bytes
 FROM recordings
