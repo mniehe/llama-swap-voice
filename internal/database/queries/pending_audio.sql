@@ -8,14 +8,11 @@ ON CONFLICT DO NOTHING;
 -- MarkAudioDeleted records that the audio of a recording is to be deleted.
 -- The same transaction deletes the recording.
 -- name: MarkAudioDeleted :one
-INSERT INTO pending_audio (id, kind, audio_bytes, sha256, identity)
-SELECT recordings.id, 'deletion', recordings.audio_bytes, recordings.audio_sha256, sqlc.arg(identity)
+INSERT INTO pending_audio (id, kind, audio_bytes, sha256)
+SELECT recordings.id, 'deletion', recordings.audio_bytes, recordings.audio_sha256
 FROM recordings
-WHERE recordings.id = sqlc.arg(id)
+WHERE recordings.id = ?
 RETURNING *;
-
--- name: IdentifyPendingAudio :execrows
-UPDATE pending_audio SET identity = ? WHERE id = ?;
 
 -- name: ListPendingAudio :many
 SELECT * FROM pending_audio ORDER BY id;

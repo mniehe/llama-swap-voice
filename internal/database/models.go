@@ -9,7 +9,6 @@ type PendingAudio struct {
 	Kind       string
 	AudioBytes int64
 	Sha256     []byte
-	Identity   string
 }
 
 type Profile struct {
