@@ -38,8 +38,10 @@ and assert the result a caller observes. Review what it declares: a
 constant's value, a default, a module option, a column or index in a
 migration, a sqlc override, a documented figure. A wrong declaration gets
 a corrected value and no test. So a test fills a real database and shows
-admission refusing with `ErrFull` at the cap, and the value of
-`maxStoreBytes` is reviewed.
+admission accepting a dataset exactly at the cap and, one byte past it,
+naming the victims, or refusing with `ErrFull` when the temporary
+recordings cannot make enough room. The value of `maxStoreBytes` is
+reviewed.
 
 A tested scenario is one the recorded contract supports. `README.md`
 "Recording archive" promises that a crash, a power loss or a failed step

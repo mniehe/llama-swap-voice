@@ -42,11 +42,14 @@ streams, so trace across files rather than reading hunks alone.
   `internal/database/migrations` and refuses, unchanged, a database it
   cannot trust. `db.go`, `models.go` and `*.sql.go` are sqlc output that
   review excludes: read `internal/database/queries` and the migrations.
-  `Archive.Add` and `Delete` commit a `pending_audio` row before a file
-  can be stranded and clear it after the file is gone; a failed commit
-  suspends the archive until `Recover`. `planAdmission` and `checkEdit`
-  in `internal/recordings/quota.go` apply `maxStoreBytes`. The archive is
-  the only writer of its directory (`README.md` "Recording archive").
+  `Archive.Add` commits a `pending_audio` row before it writes the audio,
+  and one transaction (`makeLive`) clears that row and inserts the
+  recording, whose audio stays. `Delete`, an eviction and a failed `Add`
+  leave a row for the audio they remove, and `reclaim` clears it after
+  the file is gone. A failed commit suspends the archive until `Recover`.
+  `planAdmission` and `checkEdit` in `internal/recordings/quota.go` apply
+  `maxStoreBytes`. The archive is the only writer of its directory
+  (`README.md` "Recording archive").
 - `docs/api.md` is the contract for endpoints, status codes and limits, and
   `docs/options.md` for environment variables and module options;
   `README.md` repeats some values.
