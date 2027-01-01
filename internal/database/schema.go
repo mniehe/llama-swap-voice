@@ -24,8 +24,8 @@ var migrationFiles embed.FS
 // checkContent refuses a database that the migrations did not leave in a
 // complete state. It only reads, because golang-migrate takes a database
 // whose version it cannot read for a new one and writes to it. A database
-// that holds nothing is new.
-func checkContent(ctx context.Context, handle *sql.DB) error {
+// that holds nothing is new, unless from refuses that.
+func checkContent(ctx context.Context, handle *sql.DB, from origin) error {
 	var verdict string
 	if err := handle.QueryRowContext(ctx, "PRAGMA integrity_check(1)").Scan(&verdict); err != nil {
 		return fmt.Errorf("check integrity: %w", err)
@@ -39,6 +39,9 @@ func checkContent(ctx context.Context, handle *sql.DB) error {
 		return fmt.Errorf("read schema: %w", err)
 	}
 	if objects == 0 {
+		if from == existingOnly {
+			return errors.New("the file holds no schema")
+		}
 		return nil
 	}
 

@@ -22,7 +22,7 @@ func (q *Queries) DeleteRecording(ctx context.Context, id string) (int64, error)
 }
 
 const getRecording = `-- name: GetRecording :one
-SELECT id, at_seconds, at_nanos, duration_ms, source, transcript, validation, correct_text, keep, revision, audio_bytes FROM recordings WHERE id = ?
+SELECT id, at_seconds, at_nanos, duration_ms, source, transcript, validation, correct_text, keep, revision, audio_bytes, audio_sha256 FROM recordings WHERE id = ?
 `
 
 func (q *Queries) GetRecording(ctx context.Context, id string) (Recording, error) {
@@ -40,6 +40,7 @@ func (q *Queries) GetRecording(ctx context.Context, id string) (Recording, error
 		&i.Keep,
 		&i.Revision,
 		&i.AudioBytes,
+		&i.AudioSha256,
 	)
 	return i, err
 }
@@ -47,8 +48,8 @@ func (q *Queries) GetRecording(ctx context.Context, id string) (Recording, error
 const insertRecording = `-- name: InsertRecording :exec
 INSERT INTO recordings (
     id, at_seconds, at_nanos, duration_ms, source, transcript,
-    validation, correct_text, keep, revision, audio_bytes
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    validation, correct_text, keep, revision, audio_bytes, audio_sha256
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertRecordingParams struct {
@@ -63,6 +64,7 @@ type InsertRecordingParams struct {
 	Keep        bool
 	Revision    string
 	AudioBytes  int64
+	AudioSha256 []byte
 }
 
 func (q *Queries) InsertRecording(ctx context.Context, arg InsertRecordingParams) error {
@@ -78,8 +80,43 @@ func (q *Queries) InsertRecording(ctx context.Context, arg InsertRecordingParams
 		arg.Keep,
 		arg.Revision,
 		arg.AudioBytes,
+		arg.AudioSha256,
 	)
 	return err
+}
+
+const listRecordingAudio = `-- name: ListRecordingAudio :many
+SELECT id, audio_bytes, audio_sha256 FROM recordings ORDER BY id
+`
+
+type ListRecordingAudioRow struct {
+	ID          string
+	AudioBytes  int64
+	AudioSha256 []byte
+}
+
+// ListRecordingAudio returns what identifies the audio file of each recording.
+func (q *Queries) ListRecordingAudio(ctx context.Context) ([]ListRecordingAudioRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRecordingAudio)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecordingAudioRow
+	for rows.Next() {
+		var i ListRecordingAudioRow
+		if err := rows.Scan(&i.ID, &i.AudioBytes, &i.AudioSha256); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRecordingSizes = `-- name: ListRecordingSizes :many

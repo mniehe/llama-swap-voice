@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mniehe/llama-swap-voice/internal/audio"
+	"github.com/mniehe/llama-swap-voice/internal/recordings/recordingid"
 )
 
 // Retention is how long a recording nobody kept stays in the store.
@@ -51,7 +52,7 @@ const (
 	probeName  = "probe-*" + tmpSuffix
 
 	dirMode     = 0o700
-	idTime      = "20060102T150405Z"
+	idTime      = recordingid.TimeLayout
 	idSuffixLen = 4
 	pcmBytes    = 2
 )
@@ -74,7 +75,6 @@ var (
 	// decode or is over maxMetadataBytes.
 	errUnusable = errors.New("unusable recording metadata")
 
-	idPattern = regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{8}$`)
 	// tempPattern matches only the names os.CreateTemp gives the probe and
 	// writeAtomic's files, so Collect never deletes a file it did not make.
 	// It never matches profiles.json itself.
@@ -271,12 +271,7 @@ func probeWrite(dir string) error {
 // included. Callers check an id from a request with it before the id reaches
 // a path.
 func ValidID(id string) bool {
-	if !idPattern.MatchString(id) {
-		return false
-	}
-
-	_, err := time.Parse(idTime, id[:len(idTime)])
-	return err == nil
+	return recordingid.Valid(id)
 }
 
 // load indexes every recording that has both its files and usable
