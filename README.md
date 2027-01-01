@@ -471,7 +471,6 @@ service does not use it yet.
 ```
 recordings.sqlite              metadata, through internal/database
 audio/<id>.opus                audio of a recording
-audio/<id>.witness             a hard link to the same file, for as long as it exists
 audio/<id>.<sha256>.tmp        audio that is being written
 ```
 
@@ -481,27 +480,24 @@ after the file is durably gone, so an interruption loses track of nothing:
 
 ```mermaid
 flowchart TD
-    A[Commit a pending row with the size and digest] --> B[Create the .tmp file, link its .witness, write and sync it]
+    A[Commit a pending row with the size and digest] --> B[Write and sync the .tmp file]
     B --> C[Link it to its final name, remove the .tmp name, sync the directory]
     C --> D{Transaction: clear the row, insert the recording, ask the admission}
     D -->|committed| E[Recording is live]
-    D -->|refused| I[Commit the identity of the file to its pending row]
+    D -->|refused| G
     D -->|commit failed| S
-    E --> F{Transaction: replace the recording by a pending row with the identity of its file}
-    F -->|committed| G{Is every name of the audio that file?}
+    E --> F{Transaction: replace the recording by a pending row}
+    F -->|committed| G[Delete the draft and the audio that has the recorded content, sync the directory]
     F -->|commit failed| S
-    I --> G
-    G -->|yes| H[Delete the names, sync the directory, clear the row]
-    G -->|no| K[Every file and the row stay]
-    S[Suspended: every file stays] --> R[Recover: reopen the database, verify the live audio, commit the identities that a witness proves]
+    G --> H[Clear the pending row]
+    S[Suspended: every file stays] --> R[Recover: reopen the database, verify the live audio, commit]
     R --> G
 ```
 
 `Create` accepts only an empty or missing directory. `Open` refuses a directory
 without a database, one that other users can access, and one in which the audio
-of a recording is missing, differs from the stored digest or is not the same
-file as its witness. It deletes nothing before these checks pass, and it reads
-every audio file to make them.
+of a recording is missing or differs from the stored digest. It deletes nothing
+before these checks pass, and it reads every audio file to make them.
 
 The error of a change tells its outcome:
 
@@ -515,36 +511,17 @@ The error of a change tells its outcome:
 
 #### What recovery deletes
 
-Recovery runs in `Open` and `Recover`. It deletes a file only when the archive
-wrote that very file. The same path and the same content do not prove it, because
-another program can put a copy there. The proof has two parts:
+Recovery runs in `Open` and `Recover`. It deletes only files that a pending row
+names, and it finishes without help after a crash or a power loss at any step:
 
-- **The witness** is a hard link that the archive makes before it writes the first
-  byte. Another name that is the same file as the witness is the archive's own.
-- **The identity** is the file's inode number with the time of its last write. The
-  archive commits it to the pending row before it removes the first name, because
-  the names that are left would prove nothing after a crash.
-
-Before each deletion the archive looks at every name of the audio. When one of them
-is another file, or whole audio no longer has the recorded digest, all of them stay
-and so does the row, which keeps its full size charged. `Recover` returns an error
-that names the file. Once somebody has looked at it and moved it away, the next
-recovery finishes. These cases need a person:
-
-- **A crash between creating the `.tmp` file and linking its witness** leaves an
-  empty `.tmp` file that nothing proves to be the archive's.
-- **A crash before the identity is recorded, and then a replaced file**, leaves one
-  name of the archive's own file without proof. After the foreign file, move that
-  name away too.
-- **A backup must keep hard links**, or `Open` refuses the restored archive. Use
-  `cp -a`, `tar`, `rsync -aH` or a filesystem snapshot, and close the archive first.
-  A restored file has a new inode number. A cleanup that was pending with a recorded
-  identity therefore leaves its files alone after the restore. Rolling a snapshot
-  back keeps the inode numbers, so such a cleanup finishes. The live recordings are
-  not affected in either case.
-
-Other limits of recovery:
-
+- **Audio at its final name** goes when its size and SHA-256 are the recorded ones.
+  Anything else at that name stays, and so does the row. `Recover` returns an error
+  that names the file. Once somebody has looked at it and moved it away, the next
+  recovery clears the row.
+- **The `.tmp` file of an unfinished addition** goes whatever it holds, because a
+  crash can cut it short. The archive takes the name only when it is free, and
+  commits the row before it creates the file. A directory or a link at that name
+  stays, like other content at a final name.
 - **After a failed commit nothing is deleted** until the database is reopened,
   the live audio is verified and a new commit succeeds. The database can show a
   change that a power loss would still undo, and that commit rules it out.
@@ -556,9 +533,16 @@ Other limits of recovery:
   before you decide what to do with it.
 
 The archive relies on being the only writer of its directory. A lock refuses a
-second archive, and private permissions keep other users out. Another program of
-the same user can still replace a file between the last check of it and its
-deletion.
+second archive, and private permissions keep other users out. Nothing protects it
+from another program of the same user that writes to the names above.
+
+#### Copy or restore an archive
+
+Close the archive before you copy it. Then copy the whole directory, the database
+and the audio of the same moment, with any tool that copies files. The copy needs
+no links, inode numbers or times of the original, but other users must not have
+access to it. `Open` checks the audio of every recording in the copy and finishes a
+cleanup that was pending.
 
 ### Metadata database
 
@@ -599,8 +583,7 @@ id, counts in each. A negative size or a sum that overflows is an error, and
 the change is refused.
 
 A row of `pending_audio` reserves the full size of its audio once, from before
-the first byte is written until the files are durably gone. The witness is a second
-name of the same file, so it adds no audio. It is not a
+the first byte is written until the files are durably gone. It is not a
 measurement of the disk: the files may be partly written, or deleted already. A
 recording that is being saved moves from its pending row to its own row in one
 transaction, so it never counts twice.
@@ -618,7 +601,7 @@ that transaction back when the check returns an error:
   larger always passes, and so does setting or clearing `keep`.
 
 Leave free disk space beyond the 1 GiB. The quota does not count the 32-byte
-digest of each audio file, the identity in a pending row, SQLite's own overhead, its indexes, the free pages it keeps for reuse, or temporary space:
+digest of each audio file, SQLite's own overhead, its indexes, the free pages it keeps for reuse, or temporary space:
 the rollback journal, which can grow as large as the pages a transaction
 changes, and files that are still being written.
 
