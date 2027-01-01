@@ -54,6 +54,13 @@ Go only; the Python server is outside this section. Intended outcomes, from the 
   `collect`, `drain` and `dropQueued` log and continue. `makeRoom`, `sweep`
   and `Collect` log a failed delete and return the errors joined. At
   `Open`, a `Collect` error or an unreadable `profiles.json` fails startup.
+- `internal/recordings/archive`, which the service does not use yet, puts
+  the outcome of a change in its error: nil and `ErrCleanupPending` mean
+  committed, `ErrUncertain` that it may be, any other that it is not. A
+  failed commit suspends the archive (`ErrSuspended`) and deletes nothing
+  until `Recover`. `archive.Open` logs a cleanup that fails and leaves
+  it pending, by design. `database.WithTx` changes nothing when its
+  callback fails and returns that error.
 - Named best-effort steps: `closeSpeech`, `closeReply`, `logWriteFailure`,
   `removeUploads`, `setDeadlines`.
 - Termination owners: the deadline `limited` passes to `pipeline.Admit`,

@@ -36,7 +36,10 @@ a bug it prevents or a test it enables.
 - Closed sets are string types with constants (`audio.Format`,
   `upstream.Backend` with `ParseBackend`); options are functional
   (`upstream.Option`, `WithBackend`).
-- `internal/recordings` imports only `internal/audio`. `internal/openai`
+- `internal/recordings` imports only `internal/audio` and its own
+  `recordingid`. `internal/recordings/archive` imports `internal/database`
+  and `recordingid`; `internal/database` imports no internal package, and
+  no service code imports either yet. `internal/openai`
   imports it for the `/recordings` pages (`WithRecordings`);
   `internal/pipeline` does not, and reaches the store through its own
   `Recorder` interface in `pipeline.Config`. `recordings.Open` takes the
@@ -45,7 +48,8 @@ a bug it prevents or a test it enables.
   variable (`newEncoder`), unexported `wyoming.Server` fields
   (`transcribe`, `idleTimeout`, `writeTimeout`, set through `withServer`),
   unexported `recordings.Store` fields (`ticks`, `write`, `newID`,
-  `entryInfo`, `maxBytes`, `maxQueued`), `fakeRecorder` behind
+  `entryInfo`, `maxBytes`, `maxQueued`), the archive hooks
+  `audioDir.before` and `Archive.committed`, `fakeRecorder` behind
   `pipeline.Recorder`, and standard library interfaces (`http.RoundTripper` in
   `roundTripFunc`, `io.WriteCloser` in `panickingEncoder`); no interface
   exists only for tests.

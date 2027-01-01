@@ -57,8 +57,14 @@ before:
   build, import and pass every check here yet fail only on the GPU;
 - adding a call that runs an external program from non-test code, since the
   service was moved off ffmpeg on purpose;
-- loosening `.golangci.yaml`, deleting tests or fuzz seeds, or skipping a
-  Verification command whose condition applies to the change;
+- loosening `.golangci.yaml`, or skipping a Verification command whose
+  condition applies to the change;
+- deleting a test or a fuzz seed that the base commit holds, narrowing what
+  such a test asserts, or moving it to another layer, even when it looks
+  like a duplicate. Name the test and the test that would then fail for
+  its fault. A failing-first test that Tests, under Rules, leaves out of
+  the commit was never in the suite, so leaving it out needs no
+  confirmation;
 - replacing a file under `internal/audio/testdata/`. Tests pin exact frame
   counts for the WAV and Opus clips, a bounded padding for the MP3 and a
   rejection for the M4A, and `testdata/README.md` records the command that
@@ -82,7 +88,8 @@ the list above needs confirmation even when it is only a file edit.
   /openai         # OpenAI HTTP entrypoint: handlers, request bounds, response encoding, panic recovery, request log, JSON errors
   /pipeline       # Transport-neutral steps every entrypoint calls: admission pools, request bounds (input characters, upload size, decoded duration), request deadline, the TTS queue, shutdown admission, upload decoding, upstream calls, time-stretch, typed errors
   /wyoming        # Wyoming TCP entrypoint: bounded event codec, connection state machine, deadlines, describe, ping, transcription, single-event and streamed synthesis, the sentence splitter, Shutdown
-  /recordings     # Recordings store, when enabled: each successful transcription as Ogg Opus beside JSON metadata, speaker profiles, the save queue, expiry after seven days unless kept, the size cap; internal/openai/recordings.go serves its pages
+  /recordings     # Recordings store, when enabled: each successful transcription as Ogg Opus beside JSON metadata, speaker profiles, the save queue, expiry after seven days unless kept, the size cap; internal/openai/recordings.go serves its pages; archive/ is the SQLite archive and quota.go its dataset quota, which the service does not use yet
+  /database       # SQLite metadata for the recordings archive, not used by the service yet: open.go and schema.go, the numbered migrations/ and queries/ (handwritten SQL); db.go, models.go and *.sql.go are sqlc output, configured by sqlc.yaml at the root
   /upstream       # llama-swap client: TTS backends (llamacpp, qwentts), transcription, one retry, no redirects
   /voices         # Finds and checks voice clips at startup; the llamacpp backend reopens the clip on each request
 /nix                    # packages.nix (the build), checks.nix (what nix flake check runs), devshells.nix (nix develop), module.nix (nixosModules.default), llama-swap.nix (the module's llama-swap entries and unit changes), models.nix (pinned GGUFs), qwen-tts-config.nix (the TTS server's generated config)
@@ -182,6 +189,48 @@ client input is read through a named bound with a test at the limit, every
 error before audio is the JSON envelope `{"error":{"message":"…"}}`, and
 values from a spec or shared across call sites are named constants.
 
+### Tests
+
+Proving that a change works and protecting it afterwards are two jobs. The
+author and the reviewer apply the same rules. `.claude/review/qa.md` holds
+this repository's invariants, the seams a test may use and the test
+conventions: open it before you write or review a test.
+
+- Prove each change. For a change of behaviour or a fix, write the test
+  first, watch it fail for the stated reason, then make the change that
+  passes it. A change that keeps behaviour has nothing to show failing:
+  name the checks that run the behaviour it touches, and run them before
+  the change and after it.
+- Commit a test only when it will catch something later. Three things
+  hold for it. It protects a recorded promise: a requirement of the task,
+  a contract in `README.md` or `docs/`, a stored format, a fault that
+  happened, or an invariant in `qa.md`. A plausible fault in this
+  repository's production code breaks that promise and fails the test. No
+  test already in the suite fails for the same fault. A branch, an error
+  path, a setting or a review finding earns no test by existing.
+- Reuse before you add. Read the tests that already reach the code. When
+  one already fails for the fault, add none. When one reaches the
+  behaviour and would not fail, strengthen it.
+- A failing-first test that these rules do not keep is temporary. Report
+  its failing and its passing output, and leave it out of the commit.
+- Evidence that the task, the owner or Verification names is produced as
+  named, a lasting test or a check run once, whatever these rules would
+  choose. A test the owner asked for is kept, with one comment beside it
+  that says the owner required it and names the behaviour.
+- Test what the code decides: give it an input or a state that the
+  recorded contract supports, and assert the result a caller observes.
+  Review what the repository declares, such as a constant, a default, a
+  module option or a column in a migration, and correct a wrong value
+  without a test for it.
+- A test runs this repository's code for real, on a real SQLite file and
+  real files in `t.TempDir()` where it stores data. It stands in for
+  llama-swap, which the repository does not own. `qa.md` lists the seams
+  that exist in the repository's own code and allows no new one.
+- The rules above start no clean-up and remove no safeguard. A test that
+  the base commit holds stays as it is (What needs confirmation). A new
+  input still gets a test at its limit, a changed parser a fuzz target
+  that reaches it, and audio output an exact or oracle-checked value.
+
 ## Verification
 
 A task is complete only when the commands below have run in this session,
@@ -258,12 +307,44 @@ run's `Dimensions:` line already lists `prompt`, a second run of
 `/pantheon:review --dimension prompt` on the same range. Do not add the flag
 to the first run: `--dimension` replaces the manifest's selection.
 
+A finding is a defect when it shows a breach of a rule that this file or a
+criteria file states, or when it gives three things: a scenario that the
+recorded contract supports (an input, a state or a failure that `README.md`,
+`docs/` or the task allows), the harm to a client, an operator or stored
+data, and the evidence, which is the code path and, where one can show it, a
+command with its output. Any other finding is a suggestion. The reviewer
+reports it as one, and it adds no requirement and asks for no test. A scenario the contract excludes, or an expectation that nothing
+records, becomes a requirement only when the owner says so. An author who
+believes a Must Fix rests on such a scenario takes it to the owner, and
+neither builds for it nor dismisses it.
+
+Plan for two passes: one review of the whole change, and one focused pass
+on its fixes. The prompt run above belongs to the pass it follows. The
+workflow that runs the review, which is the review skill or a QA brief,
+sets the range of each pass, which may start again at the original base,
+and counts its own rounds and verdicts; this paragraph adds none and waives
+none. After the second pass, settle a finding that remains with targeted
+evidence: its failing-first output or a named check, and the lead agent's
+own reading of the fix. That holds only where the workflow leaves the
+assessment to the lead. Where it requires a verdict on the fixed commits,
+stop and escalate to whoever authorises one. Start no third review
+yourself, and count no commit as reviewed that a required review has not
+covered. Every Must Fix is still resolved, and every action under What
+needs confirmation still waits for its approval.
+
+Review excludes sqlc's output in `internal/database` (`db.go`, `models.go`
+and `*.sql.go`) and reads the SQL it comes from. A change to `sqlc.yaml`,
+`internal/database/migrations/` or `internal/database/queries/` commits the
+regenerated output (`README.md` § Metadata database), and its reviewer
+compares that output with a regeneration in a disposable copy, as
+`verify_notes` in `.claude/review/review.yaml` describes.
+
 Prompt files are what an agent reads as instructions: `AGENTS.md`, `CLAUDE.md`
 (a symlink to it), `.claude/review/*.md` and `.claude/review/review.yaml`,
 whose `verify_notes` every verifier reads.
 
 Critical paths, where a small mistake is a memory-safety or denial-of-service
-hole, or silently corrupts audio:
+hole, silently corrupts audio, or loses stored data:
 
 - `internal/audio/**`: parses untrusted uploads and calls libopus through cgo
 - `internal/fft/**`: a numerical error silently corrupts audio
@@ -273,6 +354,7 @@ hole, or silently corrupts audio:
 - `internal/wyoming/**`: parses untrusted frames, connection bounds (count, idle, read and write deadlines), request cleanup, synthesis and streams with their TTS slots
 - `internal/pipeline/**`: the admission pools, the request bounds (input characters, upload size, decoded duration), the TTS queue, the request deadline, shutdown admission
 - `internal/recordings/**`: holds people's voice audio, deletes it by expiry and by the size cap, and writes the metadata format that later versions must read
+- `internal/database/**` and `sqlc.yaml`: the SQLite schema, migrations and queries under the recordings archive; a wrong migration or query loses or corrupts stored recordings, and later versions must open the database
 - `cmd/llama-swap-voice/**`: limit validation, connection deadlines, the three-step shutdown
 - `go.mod`, `go.sum`, `.golangci.yaml` and `.claude/review/review.yaml`, which holds shell commands that review prep runs
 - `flake.nix`, `flake.lock`, `gomod2nix.toml` and `nix/**`: the toolchain, the build and the checks that gate a push
@@ -287,6 +369,6 @@ run and passed, review included. Five rules apply on top of that:
 
 - `nix flake check` passes before a push, on Linux, because the flake defines no checks on Darwin. It boots no virtual machine, so it needs no KVM.
 - A change to a path that the two module `nix build` commands under Verification name also passes the three VM tests before a push, on x86_64 Linux with KVM, because `nix flake check` does not run them.
-- A behaviour change carries a test that failed before the change and passes after it, so the test is known to detect the fault.
+- A behaviour change is shown by a test that failed before the change and passes after it, so the test is known to detect the fault. Tests, under Rules, says whether that test is committed or reported as temporary evidence.
 - Each commit is SSH-signed with a single-line conventional subject, `type(scope): subject`, because the history is the changelog cocogitto reads.
 - No commit, comment, code or document carries AI attribution, because the owner publishes the work as his own.

@@ -48,6 +48,13 @@ Go, and one Python program under `python/`. Open these together:
   `queuedBytes`. No path holds both. `Record` takes `queueMu` alone and
   drops the item when the queue is over `maxQueued`, so a transcription
   never waits on the disk.
+- `internal/database/open.go` and `internal/recordings/archive`, which the
+  service does not use yet: `DB` has one connection, and `turn` lets one
+  transaction run at a time; `Close` refuses those that wait and waits
+  for the running one or for its own context. `Archive.turn` runs one
+  operation at a time, and `lockHome` refuses a second archive on the
+  directory. Another program that writes the archive's files is outside
+  its contract (`README.md` "Recording archive").
 - `internal/upstream/upstream.go`: `Synthesize` retries once, only when
   `retryable`, with a body built once; `Transcribe` does not retry.
 - `python/qwen_tts_server/worker.py`: `Worker` owns the one CUDA thread,

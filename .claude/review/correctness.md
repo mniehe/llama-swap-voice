@@ -36,6 +36,20 @@ streams, so trace across files rather than reading hunks alone.
   `TranscriptionError` counts as kept. `load` leaves a recording whose
   metadata is unusable on disk, counted in `skipped`.
   `internal/openai/recordings.go` serves the pages.
+- `internal/recordings/archive` and `internal/database` are the SQLite
+  archive. No service code imports them yet, so the JSON store above is
+  what runs. `database.Open` applies the numbered files in
+  `internal/database/migrations` and refuses, unchanged, a database it
+  cannot trust. `db.go`, `models.go` and `*.sql.go` are sqlc output that
+  review excludes: read `internal/database/queries` and the migrations.
+  `Archive.Add` commits a `pending_audio` row before it writes the audio,
+  and one transaction (`makeLive`) clears that row and inserts the
+  recording, whose audio stays. `Delete`, an eviction and a failed `Add`
+  leave a row for the audio they remove, and `reclaim` clears it after
+  the file is gone. A failed commit suspends the archive until `Recover`.
+  `planAdmission` and `checkEdit` in `internal/recordings/quota.go` apply
+  `maxStoreBytes`. The archive is the only writer of its directory
+  (`README.md` "Recording archive").
 - `docs/api.md` is the contract for endpoints, status codes and limits, and
   `docs/options.md` for environment variables and module options;
   `README.md` repeats some values.
