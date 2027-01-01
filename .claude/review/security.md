@@ -82,6 +82,14 @@ wrong dot product there does not crash; it silently corrupts audio.
   Metadata is read through `maxMetadataBytes` and `profiles.json` through
   `maxProfilesBytes`; `maxQueuedBytes` bounds the save queue and
   `maxStoreBytes` the store.
+- The SQLite archive, `internal/recordings/archive` and
+  `internal/database`, which no route serves yet: `database.Open` creates
+  the file with `fileMode` in a `dirMode` directory, clears
+  `othersAccess` and refuses a path that is not a regular file;
+  `archive.Open` refuses a directory other users can access; an id names
+  a file only after `recordingid.Valid`. Other users are the actor here.
+  Another program of the same user is outside the archive's protection
+  (`README.md` "Recording archive").
 - Connection deadlines: `bounded` (`controlRequestTimeout`), `limited`, and
   `readHeaderTimeout` in `cmd/llama-swap-voice/main.go`.
 - Build: `go.mod` and `go.sum` (a dependency change needs confirmation; the

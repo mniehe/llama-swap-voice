@@ -12,6 +12,12 @@ tools:
 
 exclude:
   - internal/fft/twiddles.go   # written by internal/fft/gentwiddle
+  # Written by sqlc from sqlc.yaml, internal/database/migrations and
+  # internal/database/queries, which stay in review with open.go, schema.go
+  # and the tests.
+  - internal/database/db.go
+  - internal/database/models.go
+  - internal/database/*.sql.go
 
 tags:
   audio: [internal/audio/**, internal/fft/**]
@@ -19,11 +25,12 @@ tags:
   upstream: [internal/upstream/**]
   server: [internal/openai/**, internal/pipeline/**, internal/wyoming/**]
   recordings: [internal/recordings/**]
+  database: [internal/database/**, sqlc.yaml]
   runtime: [cmd/llama-swap-voice/**]
   tts-server: [python/qwen_tts_server/**, python/pyproject.toml, python/uv.lock, nix/qwen-tts-server/**]
   tts-tests: [python/tests/**]
   build: [go.mod, go.sum, .golangci.yaml, .claude/review/review.yaml, flake.nix, flake.lock, gomod2nix.toml, nix/**, .cog.toml]
-  concurrent: [cmd/llama-swap-voice/**, internal/openai/**, internal/pipeline/**, internal/wyoming/**, internal/recordings/**, internal/upstream/**, python/qwen_tts_server/**]
+  concurrent: [cmd/llama-swap-voice/**, internal/openai/**, internal/pipeline/**, internal/wyoming/**, internal/recordings/**, internal/database/**, internal/upstream/**, python/qwen_tts_server/**]
   llm: [AGENTS.md, CLAUDE.md, .claude/review/*.md, .claude/review/review.yaml]
 
 # Priority order: max_dimensions keeps the first five selected.
@@ -33,7 +40,7 @@ dimensions:
     always: true
   - name: security
     criteria: security.md
-    tags: [audio, voices, upstream, server, recordings, runtime, build, tts-server]
+    tags: [audio, voices, upstream, server, recordings, database, runtime, build, tts-server]
   - name: concurrency
     criteria: concurrency-and-cancellation.md
     tags: [concurrent]
@@ -59,7 +66,7 @@ max_dimensions: 5
 # A change under a critical tag gets every selected dimension at any size.
 # The list mirrors "Critical paths" in AGENTS.md.
 depth:
-  critical_tags: [audio, voices, upstream, server, recordings, runtime, build, tts-server]
+  critical_tags: [audio, voices, upstream, server, recordings, database, runtime, build, tts-server]
   single_below: 200
   split_above: 1000
 
@@ -73,7 +80,13 @@ verify_notes: |
   client and their own fake upstream in internal/wyoming/harness_test.go.
   Recordings tests open a real Store in t.TempDir() with a fake clock
   (openStore in internal/recordings/store_test.go, newRecordingHarness in
-  internal/openai/recordings_test.go). Wyoming tests hold real-time socket
+  internal/openai/recordings_test.go). That JSON store is what the service
+  runs. The SQLite archive (internal/recordings/archive, internal/database)
+  is not wired into the service yet; its tests open real SQLite files and
+  real audio files in t.TempDir() (newDB in
+  internal/database/database_test.go, newArchive in
+  internal/recordings/archive/archive_test.go, openQuotaDB in
+  internal/recordings/quota_test.go). Wyoming tests hold real-time socket
   deadlines, so one can time out when other suites share the machine; rerun
   a failing one alone before calling it a defect. opus-tools (opusinfo, opusdec)
   and ffmpeg are test oracles in internal/audio/oracle_test.go and
@@ -84,6 +97,15 @@ verify_notes: |
   AGENTS.md allows a builder: do not replace, regenerate or delete a file
   under internal/audio/testdata/, delete a fuzz seed, edit .golangci.yaml,
   run go get, or push. To inspect module tidiness use `go mod tidy -diff`.
+  Review excludes sqlc's output (internal/database/db.go, models.go and
+  *.sql.go). When the change touches sqlc.yaml, internal/database/migrations
+  or internal/database/queries, check that the committed output matches,
+  in a copy and never in the checkout:
+  `copy=$(mktemp -d) && git archive HEAD | tar -x -C "$copy"`, then
+  `nix develop -c sqlc generate -f "$copy/sqlc.yaml"`, then
+  `diff -r "$copy/internal/database" internal/database`, which prints
+  nothing when they match. For uncommitted work, copy the working tree's
+  sqlc.yaml and internal/database instead.
   The dev shell provides no Python for the server under python/; a python3
   on PATH comes from outside it and lacks the server's dependencies. The whole
   GPU-free suite is

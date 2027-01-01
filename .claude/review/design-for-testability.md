@@ -27,7 +27,9 @@ Go, and one Python program under `python/`.
   `internal/wyoming`, `python/qwen_tts_server/text.py` and `wav.py`.
 - Edges: `internal/openai` (HTTP), `internal/wyoming` (TCP),
   `internal/upstream` (the llama-swap client), `internal/voices` and
-  `internal/recordings` (the filesystem), `internal/audio/libopus.go`
+  `internal/recordings` (the filesystem), `internal/database` and
+  `internal/recordings/archive` (SQLite and the filesystem, not used by
+  the service yet), `internal/audio/libopus.go`
   (cgo), `python/qwen_tts_server/engine.py` (the model).
 - `internal/pipeline` sits between: it imports `internal/audio` and
   `internal/upstream` and never `net/http`, and reaches the recordings
@@ -39,6 +41,9 @@ Go, and one Python program under `python/`.
   set through `withServer`; `recordings.Open(dir, now, log)` with
   `t.TempDir()` and a fake clock, and the unexported `Store` fields
   `ticks`, `write`, `newID`, `entryInfo`, `maxBytes` and `maxQueued`;
+  `database.Open` and `archive.Create` on real files in `t.TempDir()`,
+  and the unexported archive hooks `audioDir.before` and
+  `Archive.committed`, which stop or fail a change at one named step;
   `Worker(engine, queue_size, exit_hook, fatal_exit_grace)` with
   `FakeEngine` from `python/tests/conftest.py`.
 - No interface exists only for tests. An unexported field or a function

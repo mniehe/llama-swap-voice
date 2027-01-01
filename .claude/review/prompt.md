@@ -34,6 +34,13 @@ code, `README.md`, `docs/`, test fixtures and code comments are out of scope.
   misspell UK).
 - `depth.critical_tags` in `review.yaml` covers every critical path in
   AGENTS.md and nothing AGENTS.md calls ordinary.
+- `exclude` in `review.yaml` names generated output only: `twiddles.go`
+  and sqlc's `db.go`, `models.go` and `*.sql.go`. Handwritten SQL,
+  migrations, `open.go`, `schema.go` and tests stay in review, and
+  `verify_notes` says how to compare the generated output.
+- `.claude/review/qa.md` is an addendum to the shared test rules: it
+  holds this repository's invariants, seams and conventions and repeats
+  none of the base, and AGENTS.md "Tests" agrees with both.
 - Every file and identifier a criteria file names exists, and each
   criteria file stays near eighty lines, the idiom and detector tables of
   the three lens copies aside.
