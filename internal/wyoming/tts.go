@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mniehe/llama-swap-voice/internal/audio"
 	"github.com/mniehe/llama-swap-voice/internal/pipeline"
 )
 
@@ -82,8 +83,9 @@ func (c *connection) speakAdmitted(voice, text string, started *bool) error {
 
 // speak sends text in voice as audio-start, unless *started says it was
 // already sent, and then as audio-chunk events while the PCM arrives. The
-// caller sends audio-stop. ctx is the open request's, and that request's
-// cleanup closes the PCM on every path.
+// silent tail follows the speech, except in a stream, where more sentences
+// may come and synthesizeStop sends it. The caller sends audio-stop. ctx is
+// the open request's, and that request's cleanup closes the PCM on every path.
 func speak(ctx context.Context, c *connection, voice, text string, started *bool) error {
 	p := c.server.pipeline
 	job, err := p.PrepareSpeech(voice, text)
@@ -105,7 +107,11 @@ func speak(ctx context.Context, c *connection, voice, text string, started *bool
 		*started = true
 	}
 
-	return c.sendPCM(ctx, speech.PCM)
+	if c.stream != nil {
+		return c.sendPCM(ctx, speech.PCM)
+	}
+
+	return c.sendPCM(ctx, io.MultiReader(speech.PCM, audio.ReplyTail()))
 }
 
 func (c *connection) sendPCM(ctx context.Context, pcm io.Reader) error {
@@ -286,9 +292,10 @@ func (c *connection) synthesizeChunk(event *Event) error {
 	return nil
 }
 
-// synthesizeStop speaks what the stream still holds, then ends it. The
-// stream ends before audio-stop, as a request does, and the next idle period
-// starts once synthesize-stopped is written.
+// synthesizeStop speaks what the stream still holds, sends the silent tail if
+// anything was spoken, then ends the stream. The stream ends before
+// audio-stop, as a request does, and the next idle period starts once
+// synthesize-stopped is written.
 func (c *connection) synthesizeStop() error {
 	if err := c.requireState(stateStreaming, typeSynthesizeStop); err != nil {
 		return err
@@ -297,6 +304,12 @@ func (c *connection) synthesizeStop() error {
 	st := c.stream
 	if text := st.rest(); strings.TrimSpace(text) != "" {
 		if err := c.speakSentence(text); err != nil {
+			return err
+		}
+	}
+
+	if st.audioStarted {
+		if err := c.sendStreamTail(); err != nil {
 			return err
 		}
 	}
@@ -314,6 +327,13 @@ func (c *connection) synthesizeStop() error {
 	c.idleSince = time.Now()
 
 	return nil
+}
+
+// sendStreamTail sends the silent tail of a stream whose speech is complete.
+// Every sentence's request has ended by then, so no request context applies:
+// writeTimeout bounds each of the few chunks, as it does audio-stop.
+func (c *connection) sendStreamTail() error {
+	return c.sendPCM(context.Background(), audio.ReplyTail())
 }
 
 // speakSentence speaks one segment of the open stream as a request of its

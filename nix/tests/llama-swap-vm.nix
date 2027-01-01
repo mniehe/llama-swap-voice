@@ -257,8 +257,11 @@ in
           return {part.get_param("name", header="content-disposition"): part.get_payload(decode=True) for part in message.iter_parts()}
 
 
+      # The fakes answer with the fixture, and the service ends each reply with
+      # 500 ms of silence.
       with wave.open(FIXTURE, "rb") as reply_wav:
-          REPLY_PCM_SHA256 = hashlib.sha256(reply_wav.readframes(reply_wav.getnframes())).hexdigest()
+          REPLY_TAIL = bytes(reply_wav.getframerate() // 2 * reply_wav.getsampwidth())
+          REPLY_PCM_SHA256 = hashlib.sha256(reply_wav.readframes(reply_wav.getnframes()) + REPLY_TAIL).hexdigest()
 
       # The Wyoming listener binds before the HTTP one, so the waits for port
       # 8920 above already cover port 10300.

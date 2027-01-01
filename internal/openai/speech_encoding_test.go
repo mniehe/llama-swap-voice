@@ -46,12 +46,22 @@ const (
 	maxCodecLag       = speechRate / 10
 	alignmentSamples  = speechRate / 2
 
+	// tailSamples is the 500 ms of silence that ends every reply.
+	tailSamples = speechRate / 2
+	// A codec rings for a moment after the speech stops, so its silence is
+	// measured from 50 ms into the tail.
+	codecRingSamples = speechRate / 20
+	maxSilenceDB     = -70.0
+	// mp3MaxPadding is two MPEG-2 frames: the encoder's flush and the zeros
+	// that fill the last frame.
+	mp3MaxPadding = 2 * 576
+
 	// shine adds 1.02 dB on top of the MP3 encoder's -2 dB input scale.
 	mp3NetGainDB = -0.98
 
-	// With the encoder's lookahead, this many samples fill exactly two Ogg
-	// pages of Opus packets.
-	wholePagesSamples = 4200
+	// With the tail and the encoder's lookahead, this many samples fill
+	// exactly three Ogg pages of Opus packets.
+	wholePagesSamples = 1800
 
 	riffSizeOffset = 4
 	dataSizeOffset = wavHeaderBytes - 4
@@ -74,6 +84,11 @@ func streamedSpeech(t *testing.T, samples int) []byte {
 
 func fixtureSamples(t *testing.T) int {
 	return (len(readFixture(t, speechFixture)) - wavHeaderBytes) / bytesPerSample
+}
+
+// withTail is pcm and the silence that ends its reply.
+func withTail(pcm []byte) []byte {
+	return append(bytes.Clone(pcm), make([]byte, tailSamples*bytesPerSample)...)
 }
 
 func serveBody(t *testing.T, body []byte) http.HandlerFunc {
@@ -177,6 +192,8 @@ func TestServer_HandleSpeech_OpusAtSpeedStreamsWhileUpstreamPaused(t *testing.T)
 	assert.True(t, bytes.HasPrefix(ogg, []byte("OggS")), "want an Ogg stream")
 }
 
+// The tail is added after the time-stretch, so its length does not depend on
+// the speed.
 func TestServer_HandleSpeech_WAVAtSpeedHasStretchedLength(t *testing.T) {
 	samples := fixtureSamples(t)
 	h := newHarness(t, serveBody(t, streamedSpeech(t, samples)))
@@ -185,10 +202,12 @@ func TestServer_HandleSpeech_WAVAtSpeedHasStretchedLength(t *testing.T) {
 	body := readBody(t, resp)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
-	got := len(decodeWAV(t, body)) / bytesPerSample
+	pcm := decodeWAV(t, body)
+	got := len(pcm)/bytesPerSample - tailSamples
 	want := float64(samples) / stretchedSpeed
 	t.Logf("wav at %g: %d samples from %d, want %.0f", stretchedSpeed, got, samples, want)
-	assert.InDelta(t, want, float64(got), want*stretchedLengthTolerance)
+	require.InDelta(t, want, float64(got), want*stretchedLengthTolerance)
+	assert.Equal(t, withTail(pcm[:got*bytesPerSample]), pcm, "want the whole tail as zero samples")
 }
 
 func decodeWAV(t *testing.T, wav []byte) []byte {
@@ -235,7 +254,7 @@ func writeReply(t *testing.T, name string, body []byte) string {
 // opusdecSamples decodes at the OpusHead input rate, 24 kHz, which opusdec
 // picks by default, and counts the samples left after pre-skip and end
 // trimming.
-func opusdecSamples(t *testing.T, ogg []byte) int {
+func opusdecSamples(t *testing.T, ogg []byte) []int16 {
 	t.Helper()
 
 	opusdec := requireTool(t, "opusdec")
@@ -251,7 +270,7 @@ func opusdecSamples(t *testing.T, ogg []byte) int {
 	data, err := io.ReadAll(pcm)
 	require.NoError(t, err)
 
-	return len(data) / bytesPerSample
+	return toSamples(t, data)
 }
 
 func TestServer_HandleSpeech_OpusPassesOpusTools(t *testing.T) {
@@ -272,7 +291,9 @@ func TestServer_HandleSpeech_OpusPassesOpusTools(t *testing.T) {
 			assert.NotContains(t, string(report), "WARNING")
 			require.NoError(t, err)
 			assert.Contains(t, string(report), "Pre-skip: ")
-			assert.Equal(t, samples, opusdecSamples(t, ogg), "decoded length differs from the upstream's")
+			decoded := opusdecSamples(t, ogg)
+			require.Len(t, decoded, samples+tailSamples, "want the upstream's length and the tail")
+			assert.Less(t, energyDB(decoded[samples+codecRingSamples:]), maxSilenceDB, "the tail is not silent")
 		})
 	}
 }
@@ -345,6 +366,8 @@ func TestServer_HandleSpeech_MP3KeepsTheFinalSpeech(t *testing.T) {
 	decodedTail := energyDB(decoded[end-tailWindowSamples : end])
 	t.Logf("tail energy over the last 10 ms: input %.1f dB, decoded %.1f dB", inputTail, decodedTail)
 	assert.InDelta(t, inputTail+mp3NetGainDB, decodedTail, tailToleranceDB)
+	assert.InDelta(t, end+tailSamples, len(decoded), mp3MaxPadding, "want the tail after the speech")
+	assert.Less(t, energyDB(decoded[end+codecRingSamples:]), maxSilenceDB, "the tail is not silent")
 }
 
 func TestServer_HandleSpeech_ClientDisconnectsMidOpusStream(t *testing.T) {

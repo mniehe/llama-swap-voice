@@ -138,6 +138,8 @@ HTTP server from llama.cpp, and the Qwen TTS server is a Python program.
 5. The model returns audio as it generates it. The service changes the speed
    if you asked for that, encodes the audio and sends it on immediately.
    Playback can start before the sentence is complete.
+6. When the speech is complete, the service ends the reply with 500 ms of
+   silence.
 
 **A transcription**
 
@@ -378,7 +380,8 @@ container's own address, or put it on a user-defined Docker network and
 allow that network.
 
 `wyoming.speed` sets the speed of every reply over Wyoming. The voice keeps
-its pitch.
+its pitch. Each reply ends with 500 ms of silence, which the speed does not
+change.
 
 Some details of how Home Assistant uses the service:
 

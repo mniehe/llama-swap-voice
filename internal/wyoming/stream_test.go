@@ -125,7 +125,7 @@ func TestStream_Sentences_SpeaksEachSentenceOnceAndIgnoresSynthesize(t *testing.
 	c.stopStream()
 
 	assert.Equal(t, wantSpeechFormat, decodeData[audioFormat](t, c.readType(typeAudioStart)))
-	assert.Equal(t, append(append([]byte{}, pcm...), pcm...), c.readStreamEnd())
+	assert.Equal(t, withTail(bytes.Repeat(pcm, 2)), c.readStreamEnd())
 	assert.Equal(t, []string{"Hello there.", "How are you?"}, h.upstream.inputs())
 
 	c.send(typePing, nil, nil)
@@ -143,7 +143,7 @@ func TestStream_Sentences_AudioArrivesBeforeStop(t *testing.T) {
 	assert.Equal(t, pcm, c.readPCM(len(pcm)))
 
 	c.stopStream()
-	assert.Equal(t, pcm, c.readStreamEnd())
+	assert.Equal(t, withTail(pcm), c.readStreamEnd())
 	assert.Equal(t, []string{"Hello there.", "How"}, h.upstream.inputs())
 }
 
@@ -194,7 +194,7 @@ func TestStream_SentenceLongerThanMaxChars_IsSpokenWhole(t *testing.T) {
 	c.stopStream()
 
 	c.readType(typeAudioStart)
-	assert.Equal(t, pcm, c.readStreamEnd())
+	assert.Equal(t, withTail(pcm), c.readStreamEnd())
 	assert.Equal(t, []string{sentence}, h.upstream.inputs())
 }
 
@@ -214,7 +214,7 @@ func TestStream_Whole_OneRequestOnlyAfterStop(t *testing.T) {
 
 	c.stopStream()
 	c.readType(typeAudioStart)
-	assert.Equal(t, pcm, c.readStreamEnd())
+	assert.Equal(t, withTail(pcm), c.readStreamEnd())
 	assert.Equal(t, []string{"Hello there. How are you?"}, h.upstream.inputs())
 }
 
@@ -257,7 +257,7 @@ func TestStream_UnspokenText_IsBoundedByMaxInputChars(t *testing.T) {
 				c.stopStream()
 
 				c.readType(typeAudioStart)
-				assert.Equal(t, pcm, c.readStreamEnd())
+				assert.Equal(t, withTail(pcm), c.readStreamEnd())
 				assert.Equal(t, []string{strings.Repeat(letter, limit)}, h.upstream.inputs())
 			})
 		}
@@ -280,7 +280,7 @@ func TestStream_UnspokenText_IsBoundedByMaxInputChars(t *testing.T) {
 		c.stopStream()
 
 		c.readType(typeAudioStart)
-		assert.Equal(t, bytes.Repeat(pcm, 3), c.readStreamEnd())
+		assert.Equal(t, withTail(bytes.Repeat(pcm, 3)), c.readStreamEnd())
 		assert.Equal(t, []string{twoSentences, twoSentences, twoSentences}, h.upstream.inputs())
 	})
 }
@@ -331,7 +331,7 @@ func TestStream_ChunkOfSentencesAtTheLimit_IsSpoken(t *testing.T) {
 	c.stopStream()
 
 	c.readType(typeAudioStart)
-	assert.Equal(t, bytes.Repeat(pcm, 3), c.readStreamEnd())
+	assert.Equal(t, withTail(bytes.Repeat(pcm, 3)), c.readStreamEnd())
 	// Twelve sentences of "ab." joined make 47 runes; a thirteenth would
 	// make 51.
 	twelve := strings.TrimSpace(strings.Repeat("ab. ", 12))
@@ -416,7 +416,7 @@ func TestStream_HeldSynthesizeStopped_IdleClockStartsAfterTheWrite(t *testing.T)
 		stopped := make(chan error, 1)
 		go func() { stopped <- c.handle(&Event{Type: typeSynthesizeStop}) }()
 		reader.readType(typeAudioStart)
-		reader.readType(typeAudioChunk)
+		reader.readPCM(len(pcm) + wantTailBytes)
 		reader.readType(typeAudioStop)
 		<-time.After(hold)
 		reader.readType(typeSynthesizeStopped)
@@ -688,7 +688,7 @@ func TestStream_TwoStreamsOnOneConnection(t *testing.T) {
 		c.streamChunk(text)
 		c.stopStream()
 		c.readType(typeAudioStart)
-		assert.Equal(t, pcm, c.readStreamEnd())
+		assert.Equal(t, withTail(pcm), c.readStreamEnd())
 	}
 	assert.Equal(t, []string{"One.", "Two."}, h.upstream.inputs())
 }

@@ -97,8 +97,8 @@ func TestServer_HandleSpeech_WAVIsReencodedWithStreamedHeader(t *testing.T) {
 	require.Greater(t, len(body), wavHeaderBytes)
 	streamedHeader := streamedSpeech(t, 0)
 	assert.Equal(t, streamedHeader, body[:wavHeaderBytes], "want the streamed header with unknown sizes")
-	assert.Equal(t, fixture[wavHeaderBytes:], body[wavHeaderBytes:])
-	assert.Len(t, decodeWAV(t, body), fixtureSamples(t)*bytesPerSample)
+	assert.Equal(t, withTail(fixture[wavHeaderBytes:]), body[wavHeaderBytes:])
+	assert.Len(t, decodeWAV(t, body), (fixtureSamples(t)+tailSamples)*bytesPerSample)
 }
 
 func TestServer_HandleSpeech_PCMIsUpstreamSamplesWithoutHeader(t *testing.T) {
@@ -110,7 +110,7 @@ func TestServer_HandleSpeech_PCMIsUpstreamSamplesWithoutHeader(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 	assert.Equal(t, "wav", h.upstream.lastCall().fields["response_format"], "llama-server's own pcm is float32")
 	assert.Equal(t, contentTypePCM, resp.Header.Get("Content-Type"))
-	assert.Equal(t, upstreamAudio[upstreamHeaderBytes:], string(body))
+	assert.Equal(t, withTail([]byte(upstreamAudio[upstreamHeaderBytes:])), body)
 }
 
 func TestServer_HandleSpeech_EncodesInProcess(t *testing.T) {
@@ -386,7 +386,7 @@ func TestServer_HandleSpeech_RetriesOnceBeforeAudio(t *testing.T) {
 			require.Equal(t, tt.wantCode, resp.StatusCode, string(body))
 			assert.Len(t, h.upstream.callsTo(ttsRoute), 2)
 			if tt.wantCode == http.StatusOK {
-				assert.Equal(t, upstreamAudio[upstreamHeaderBytes:], string(body))
+				assert.Equal(t, withTail([]byte(upstreamAudio[upstreamHeaderBytes:])), body)
 			}
 		})
 	}
@@ -418,8 +418,9 @@ func TestServer_HandleSpeech_StreamBrokenAfterAudioIsNotRetried(t *testing.T) {
 	resp := h.speech(speechPath, map[string]any{"input": "hi", "response_format": "pcm"})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	_, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	assert.Error(t, err, "a broken upstream stream ended cleanly, want a transport error")
+	assert.Equal(t, upstreamAudio[upstreamHeaderBytes:], string(body), "want no tail after a broken stream")
 	assert.Equal(t, 1, h.upstream.callCount())
 	logs.find(t, slog.LevelError, resp.Header.Get(requestIDHeader))
 }

@@ -40,6 +40,7 @@ const (
 
 	sampleBytes       = 2
 	halfSecondSamples = 12000
+	tailSamples       = 12000
 	stretchedSpeed    = 1.5
 	lengthTolerance   = 0.02
 
@@ -239,6 +240,11 @@ func TestServe_Signal_ShutsDownCleanly(t *testing.T) {
 	}
 }
 
+// replyTail is the 500 ms of silence that ends every speech reply.
+func replyTail() string {
+	return strings.Repeat("\x00", tailSamples*sampleBytes)
+}
+
 func TestServe_Signal_DrainsInFlightRequest(t *testing.T) {
 	cfg := validConfig(t)
 
@@ -271,7 +277,7 @@ func TestServe_Signal_DrainsInFlightRequest(t *testing.T) {
 
 	got := <-finished
 	require.NoError(t, got.err)
-	assert.Equal(t, slowAudio, got.body, "the in-flight stream must complete during shutdown")
+	assert.Equal(t, slowAudio+replyTail(), got.body, "the in-flight stream must complete during shutdown")
 	require.NoError(t, <-s.done)
 }
 
@@ -422,7 +428,7 @@ func TestServe_EmptyPATH_StartsAndStretchesSpeech(t *testing.T) {
 	pcm, err := postSpeechBody(t.Context(), s.base, `{"input":"hi","response_format":"pcm","speed":1.5}`)
 	require.NoError(t, err)
 	want := halfSecondSamples / stretchedSpeed
-	assert.InDelta(t, want, float64(len(pcm)/sampleBytes), want*lengthTolerance)
+	assert.InDelta(t, want+tailSamples, float64(len(pcm)/sampleBytes), want*lengthTolerance)
 
 	s.cancel()
 	require.NoError(t, <-s.done)
@@ -604,7 +610,7 @@ func TestServe_Wyoming_DrainsInFlightRequest(t *testing.T) {
 	}
 	releaseUpstream()
 
-	assert.Equal(t, pcm, string(c.readSpeech()), "the held synthesis completes during shutdown")
+	assert.Equal(t, pcm+replyTail(), string(c.readSpeech()), "the held synthesis completes during shutdown")
 	require.NoError(t, requireServeReturns(t, s.done, probeTimeout))
 }
 
