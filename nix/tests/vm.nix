@@ -273,8 +273,17 @@ in
           assert status == "200 audio/ogg", status
           qwentts.succeed(f"cmp /tmp/recording.opus {RECORDINGS}/{recording_id}.opus")
 
+          # Every form on a page carries the revision the page displays, and
+          # each write replaces it, so each post reads its page again.
+          def displayed_revision(path):
+              page = qwentts.succeed(f"curl -sSf http://127.0.0.1:8920{path}")
+              revisions = set(re.findall(r'name="revision" value="([^"]+)"', page))
+              assert len(revisions) == 1, f"{path} displays revisions {revisions}"
+              return revisions.pop()
+
+          revision = displayed_revision("/recordings")
           status = qwentts.succeed(
-              f"curl -sS -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -d keep=true "
+              f"curl -sS -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -d keep=true -d revision={revision} "
               f"http://127.0.0.1:8920/recordings/{recording_id}/keep"
           ).strip()
           assert status == "303 http://127.0.0.1:8920/recordings", status
@@ -290,11 +299,12 @@ in
           assert [p["name"] for p in profiles] == ["Anna"], profiles
           profile_id = profiles[0]["id"]
 
-          # The review form: unticked keep, ticked error, one speaker. A
-          # flagged recording stays kept, and its transcript is never edited.
+          # The "Correct and assign" form: a correction and one speaker in one
+          # write. The recording stays kept, and its transcript is never edited.
+          revision = displayed_revision(f"/recordings/{recording_id}")
           status = qwentts.succeed(
-              f"curl -sS -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -d transcriptionError=true "
-              f"--data-urlencode 'correctText=turn off the lights' -d profile={profile_id} "
+              f"curl -sS -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -d action=add-speaker -d verdict=correct "
+              f"--data-urlencode 'correctText=turn off the lights' -d profile={profile_id} -d revision={revision} "
               f"http://127.0.0.1:8920/recordings/{recording_id}"
           ).strip()
           assert status == f"303 http://127.0.0.1:8920/recordings/{recording_id}", status
@@ -314,7 +324,18 @@ in
               f"curl -sS -o /dev/null -w '%{{http_code}}' -d keep=false "
               f"http://127.0.0.1:8920/recordings/{recording_id}/keep"
           ).strip()
-          assert status == "409", f"releasing a flagged recording got {status}"
+          assert status == "409", f"a release without a revision got {status}"
+          unreleased = json.loads(qwentts.succeed(f"cat {RECORDINGS}/{recording_id}.json"))
+          assert unreleased == meta, f"a refused release changed {meta} to {unreleased}"
+
+          revision = displayed_revision("/recordings")
+          status = qwentts.succeed(
+              f"curl -sS -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -d keep=false -d revision={revision} "
+              f"http://127.0.0.1:8920/recordings/{recording_id}/keep"
+          ).strip()
+          assert status == "303 http://127.0.0.1:8920/recordings", status
+          released = json.loads(qwentts.succeed(f"cat {RECORDINGS}/{recording_id}.json"))
+          assert released == {**meta, "keep": False, "revision": released["revision"]}, released
 
       with subtest("recordings are off by default: no directory and no page"):
           llamacpp.fail(f"test -e {RECORDINGS}")
