@@ -155,11 +155,15 @@ func (s *Server) encoderFailure(w http.ResponseWriter, r *http.Request, err erro
 
 // The encoder is closed on every path, a failed write included, because an
 // Opus encoder holds memory outside the Go heap until then. The first write
-// commits the 200.
+// commits the 200. Only speech that ended cleanly gets the silent tail.
 func streamEncoded(encoder io.WriteCloser, pcm io.Reader) (err error) {
 	defer func() { err = errors.Join(err, encoder.Close()) }()
 
-	_, err = io.CopyBuffer(encoder, pcm, make([]byte, copyBufferBytes))
+	if _, err = io.CopyBuffer(encoder, pcm, make([]byte, copyBufferBytes)); err != nil {
+		return err
+	}
+
+	_, err = io.Copy(encoder, audio.ReplyTail())
 	return err
 }
 

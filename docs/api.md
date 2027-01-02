@@ -58,16 +58,22 @@ An unknown path gets a 404 and a wrong method gets a 405.
 
 A request for `aac` or `flac` gets a 400.
 
+Every complete reply ends with 500 ms of silence, in every format. The
+service adds it after the speech: 12,000 zero samples, whatever the speed and
+whatever silence the model's audio already ends with. A reply that fails gets
+no silence.
+
 A time-stretch changes the speed, so the voice keeps its pitch and the reply
-still streams. At speed 1 the service does not touch the samples. At any
+still streams. At speed 1 the service does not touch the speech samples. At any
 other speed, upstream audio of n samples is stretched to n / speed samples,
-rounded down. The reply is never longer than that and can end up to 10 ms
+rounded down. The speech is never longer than that and can end up to 10 ms
 short of it. Upstream audio shorter than 20 ms, or whose n / speed is shorter
-than 10 ms, is not stretched: the reply is its first n / speed samples, or all
-n samples if that is fewer. So a slow speed returns all of it and a fast speed
-its start. Upstream audio of fewer samples than the speed gives no samples,
-and the request gets a 502. These lengths are of the samples before encoding;
-`mp3` adds the encoder's delay and padding.
+than 10 ms, is not stretched: the speech is its first n / speed samples, or
+all n samples if that is fewer. So a slow speed returns all of it and a fast
+speed its start. Upstream audio of fewer samples than the speed gives no
+samples, and the request gets a 502. These lengths are of the speech before
+encoding and without the 500 ms of silence, which is not stretched; `mp3` adds
+the encoder's delay and padding.
 
 ## Transcriptions
 
@@ -306,10 +312,10 @@ takes the same transcription or speech slot as an HTTP request.
 | `audio-start` | Opens a recording and takes a transcription slot. |
 | `audio-chunk` | Adds the payload to the recording. |
 | `audio-stop` | Transcribes the recording and sends `transcript`. |
-| `synthesize` | Speaks `text` in `voice.name`, or in the default voice when no name is given, at `WYOMING_SPEED`. Sends `audio-start`, `audio-chunk` events and `audio-stop`. Inside a stream it is ignored. |
+| `synthesize` | Speaks `text` in `voice.name`, or in the default voice when no name is given, at `WYOMING_SPEED`. Sends `audio-start`, `audio-chunk` events that end with 500 ms of silence, and `audio-stop`. Inside a stream it is ignored. |
 | `synthesize-start` | Opens a [stream](#streamed-synthesis) in `voice.name`, or in the default voice. |
 | `synthesize-chunk` | Adds `text` to the stream. In `sentences` mode, speaks each sentence it completes. |
-| `synthesize-stop` | Speaks the rest of the stream's text. Sends `audio-stop` if audio was sent, then `synthesize-stopped`. |
+| `synthesize-stop` | Speaks the rest of the stream's text. If audio was sent, sends 500 ms of silence and `audio-stop`. Then sends `synthesize-stopped`. |
 
 The service ignores every other event. It also ignores `voice.speaker`,
 `voice.language`, `text_format` and `context` in `synthesize` and
@@ -359,6 +365,10 @@ and answers the stream with one `audio-start`, the `audio-chunk` events, one
   longer sentence is spoken whole. `synthesize-stop` speaks the rest.
 - `whole`. The service collects the text and speaks it all once
   `synthesize-stop` arrives.
+
+The stream's audio ends with one 500 ms silence, sent after
+`synthesize-stop`, and there is none between sentences. A stream that spoke
+nothing, or that fails, gets no silence.
 
 A stream holds no speech slot. Each sentence, or the whole text, is admitted
 alone: it takes a speech slot and its own request deadline and gives both
@@ -410,7 +420,8 @@ The two timeouts work as follows:
 - The request deadline starts at `audio-start`, at `synthesize` or when a
   stream's sentence is admitted. It bounds the recording, the call to
   llama-swap and the audio that follows: once it passes, the service sends no
-  further chunk.
+  further chunk. The silence that ends a stream belongs to no sentence, so
+  only `writeTimeout` bounds its chunks.
 
 ### Errors
 

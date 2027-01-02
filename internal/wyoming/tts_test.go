@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ const (
 	neverReadPCMBytes = 8 << 20
 	speedTolerance    = 0.05
 	doubleSpeed       = 2.0
+	// wantTailBytes is the 500 ms of silence that ends every reply.
+	wantTailBytes = 5 * wantChunkBytes
 )
 
 var wantSpeechFormat = audioFormat{Rate: 24000, Width: 2, Channels: 1}
@@ -72,6 +75,11 @@ func speechTone(t *testing.T, d time.Duration) []byte {
 	return tone(t, wantSpeechFormat, d)
 }
 
+// withTail is pcm and the silence that ends its reply.
+func withTail(pcm []byte) []byte {
+	return append(bytes.Clone(pcm), make([]byte, wantTailBytes)...)
+}
+
 func TestSynthesize_NoVoice_StreamsTheDefaultVoiceInChunks(t *testing.T) {
 	pcm := speechTone(t, 250*time.Millisecond)
 	h := newHarness(t, withUpstream(serveSpeech(t, pcm)))
@@ -79,7 +87,7 @@ func TestSynthesize_NoVoice_StreamsTheDefaultVoiceInChunks(t *testing.T) {
 
 	c.synthesize("Hello there.", "")
 
-	assert.Equal(t, pcm, c.readSpeech())
+	assert.Equal(t, withTail(pcm), c.readSpeech())
 	calls := h.upstream.recorded()
 	require.Len(t, calls, 1)
 	assert.Equal(t, ttsRoute, calls[0].path)
@@ -98,7 +106,8 @@ func TestSynthesize_ChunksAreFullBeforeTheLast(t *testing.T) {
 	for event := c.read(); event.Type == typeAudioChunk; event = c.read() {
 		sizes = append(sizes, len(event.Payload))
 	}
-	assert.Equal(t, []int{wantChunkBytes, wantChunkBytes, len(pcm) - 2*wantChunkBytes}, sizes)
+	want := slices.Repeat([]int{wantChunkBytes}, 7)
+	assert.Equal(t, append(want, len(pcm)+wantTailBytes-7*wantChunkBytes), sizes)
 }
 
 func TestSynthesize_NamedVoice_UsesThatVoice(t *testing.T) {
@@ -136,8 +145,11 @@ func TestSynthesize_ConfiguredSpeed_ReturnsAboutHalfTheSamples(t *testing.T) {
 
 	c.synthesize("Hello there.", "")
 
+	got := c.readSpeech()
+	speechBytes := len(got) - wantTailBytes
 	want := float64(len(pcm)/speechWidth) / doubleSpeed
-	assert.InDelta(t, want, float64(len(c.readSpeech())/speechWidth), want*speedTolerance)
+	require.InDelta(t, want, float64(speechBytes/speechWidth), want*speedTolerance)
+	assert.Equal(t, withTail(got[:speechBytes]), got, "want the whole tail as zero samples")
 }
 
 func TestSynthesize_UnknownVoice_SendsInvalidErrorListingTheVoices(t *testing.T) {
@@ -228,7 +240,7 @@ func TestSynthesize_TextAtTheLimit_IsSpoken(t *testing.T) {
 
 	c.synthesize(strings.Repeat("a", h.pipeline.Limits().MaxInputChars), "")
 
-	assert.Equal(t, pcm, c.readSpeech())
+	assert.Equal(t, withTail(pcm), c.readSpeech())
 }
 
 func TestSynthesize_MalformedData_SendsInvalidError(t *testing.T) {
@@ -369,7 +381,7 @@ func TestSynthesize_FirstChunkIsSentBeforeTheUpstreamEnds(t *testing.T) {
 		require.Equal(t, typeAudioChunk, event.Type, "event data %s", event.Data)
 		got = append(got, event.Payload...)
 	}
-	assert.Equal(t, pcm, got)
+	assert.Equal(t, withTail(pcm), got)
 }
 
 func TestSynthesize_StalledUpstream_SendsTimeoutErrorAndFreesSlot(t *testing.T) {
@@ -396,9 +408,9 @@ func TestSynthesize_TwoRequestsOnOneConnection(t *testing.T) {
 	c := h.dial()
 
 	c.synthesize("One.", "")
-	assert.Equal(t, pcm, c.readSpeech())
+	assert.Equal(t, withTail(pcm), c.readSpeech())
 	c.synthesize("Two.", "alice")
-	assert.Equal(t, pcm, c.readSpeech())
+	assert.Equal(t, withTail(pcm), c.readSpeech())
 
 	c.send(typePing, nil, nil)
 	c.readType(typePong)
@@ -420,7 +432,7 @@ func TestSynthesize_HeldAudioStop_IdleClockStartsAfterTheWrite(t *testing.T) {
 		synthesized <- c.handle(&Event{Type: typeSynthesize, Data: []byte(`{"text":"Hello there."}`)})
 	}()
 	reader.readType(typeAudioStart)
-	reader.readType(typeAudioChunk)
+	reader.readPCM(len(pcm) + wantTailBytes)
 	require.Eventually(t, h.logs.logged("request", 1), waitTimeout, time.Millisecond)
 	heldUntil := time.Now()
 	reader.readType(typeAudioStop)
